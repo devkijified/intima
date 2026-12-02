@@ -15,6 +15,7 @@ import {
 } from '@/components/live/room/StageVideo'
 import { useFollow } from '@/components/live/room/useFollow'
 import { EndedScreen } from '@/components/live/room/EndedScreen'
+import { LiveAlertsBanner } from '@/components/live/LiveAlertsBanner'
 import { TicketGate } from '@/components/live/room/TicketGate'
 import { AgeConfirmSheet } from '@/components/live/room/AgeConfirmSheet'
 import { ConsentSheet } from '@/components/live/room/ConsentSheet'
@@ -4543,6 +4544,17 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
               {LIVE_COPY.weakConnection}
             </span>
           )}
+        </div>
+      )}
+
+      {/* Live alerts on iPhone: a viewer in a browser tab cannot
+          receive push at all, so the banner teaches the Home
+          Screen step. It renders nothing where push can work,
+          and never for the host. Sits below the connection
+          banner's line so the two never overlap. */}
+      {!isHostMe && (
+        <div className="absolute inset-x-0 top-[calc(max(env(safe-area-inset-top),12px)+112px)] z-30 flex justify-center px-4">
+          <LiveAlertsBanner variant="dark" />
         </div>
       )}
 

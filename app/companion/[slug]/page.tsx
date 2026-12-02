@@ -18,6 +18,7 @@ import { SpecChips } from '@/components/services/SpecChips'
 import { cleanSpec, type SpecValues } from '@/lib/spec'
 import { formatRecency } from '@/lib/utils/recency'
 import { LiveRecency } from '@/components/presence/LiveRecency'
+import { ProfileNextLive } from '@/components/live/ProfileNextLive'
 import { formatCompactCount } from '@/lib/utils/helpers'
 import { getConnectionFeeNgn } from '@/lib/settings/platformSettings'
 import { useCall } from '@/components/calls/CallProvider'
@@ -918,6 +919,9 @@ export default function ModelDetailPage() {
             }
           />
         </div>
+
+        {/* Next scheduled live: countdown, Remind me, calendar */}
+        <ProfileNextLive providerId={provider.id} hostName={provider.displayName} />
 
         {/* Trust: how she shows up once a connection starts */}
         {showTrust && (

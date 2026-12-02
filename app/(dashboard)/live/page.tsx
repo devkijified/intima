@@ -8,6 +8,8 @@ import { Bell, Calendar, Clock, Crown, Eye, Lock, Radio } from '@/lib/icons'
 import { showToast } from '@/lib/toast'
 import { IntimaLoader } from '@/components/shared/IntimaLoader'
 import { LivePreviewVideo } from '@/components/live/LivePreviewVideo'
+import { AddToCalendarButton, StartsIn } from '@/components/live/NextLive'
+import { LiveAlertsBanner } from '@/components/live/LiveAlertsBanner'
 import { formatCompactCount } from '@/lib/utils/helpers'
 
 interface LiveStream {
@@ -358,6 +360,9 @@ export default function LiveFeedPage() {
   return (
     <div className="-mx-4 -my-8 flex h-full min-h-0 flex-col bg-[#faf7f2] sm:-mx-6">
       <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col">
+      {/* iPhone in a browser tab cannot receive push at all: the
+          one fix is the Home Screen. Renders nothing elsewhere. */}
+      <LiveAlertsBanner variant="light" className="mx-4 mt-4 shrink-0" />
       {showHeader && (
         <div className="shrink-0 px-4 pb-2 pt-4">
           {/* Host: go live right now. Instant is the primary path;
@@ -433,6 +438,10 @@ export default function LiveFeedPage() {
                         <p className="flex items-center gap-1 text-[11px] font-medium text-primary">
                           <Clock className="h-3 w-3" /> {formatWhen(s.scheduled_for)}
                         </p>
+                        <StartsIn
+                          iso={s.scheduled_for}
+                          className="text-[11px] font-semibold text-red-600"
+                        />
                       </div>
                       {mine ? (
                         <button
@@ -456,14 +465,26 @@ export default function LiveFeedPage() {
                       ) : null}
                       </div>
                       {mine ? (
-                        (interests[s.id]?.count ?? 0) > 0 ? (
-                          <p className="mt-2 text-[11px] font-medium leading-4 text-neutral-500">
-                            {interests[s.id].count}{' '}
-                            {interests[s.id].count === 1 ? 'person is waiting' : 'people are waiting'}
-                          </p>
-                        ) : null
+                        <>
+                          {(interests[s.id]?.count ?? 0) > 0 && (
+                            <p className="mt-2 text-[11px] font-medium leading-4 text-neutral-500">
+                              {interests[s.id].count}{' '}
+                              {interests[s.id].count === 1 ? 'person is waiting' : 'people are waiting'}
+                            </p>
+                          )}
+                          <div className="mt-2">
+                            <AddToCalendarButton
+                              entry={{
+                                sessionId: s.id,
+                                title: s.title,
+                                hostName: s.provider?.display_name ?? 'Companion',
+                                startsAt: s.scheduled_for,
+                              }}
+                            />
+                          </div>
+                        </>
                       ) : (
-                        <div className="mt-2 flex items-center gap-3">
+                        <div className="mt-2 flex flex-wrap items-center gap-3">
                           <button
                             onClick={() => toggleInterest(s)}
                             aria-pressed={interests[s.id]?.mine ?? false}
@@ -476,6 +497,14 @@ export default function LiveFeedPage() {
                             <Bell className="h-4 w-4" aria-hidden />
                             {interests[s.id]?.mine ? "You'll be notified" : 'Notify me'}
                           </button>
+                          <AddToCalendarButton
+                            entry={{
+                              sessionId: s.id,
+                              title: s.title,
+                              hostName: s.provider?.display_name ?? 'Companion',
+                              startsAt: s.scheduled_for,
+                            }}
+                          />
                           {(interests[s.id]?.count ?? 0) > 0 && (
                             <span className="text-[11px] font-medium text-neutral-500">
                               {interests[s.id].count} interested

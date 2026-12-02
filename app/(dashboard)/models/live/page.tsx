@@ -397,8 +397,6 @@ export default function GoLivePage() {
         .from('profiles').select('role, display_name').eq('id', user.id).maybeSingle()
       if (!['model', 'admin', 'super_admin'].includes(profile?.role ?? '')) throw new Error('Only companions can go live')
 
-      let priceNgn = 0
-
       // A scheduled session can be picked up with ?session=<id>: flip it
       // live through the go-live route (which sends the live_started
       // fanout) and publish into its pre-generated room instead of
@@ -427,7 +425,6 @@ export default function GoLivePage() {
         } else if (existing.status !== 'live') {
           throw new Error('This stream has ended')
         }
-        priceNgn = existing.price_ngn ?? 0
         session = existing
         resumed = true
         // End any other live session of mine, but not this one.
@@ -460,32 +457,10 @@ export default function GoLivePage() {
       startedSessionId = session.id
       startedWasResumed = resumed
 
-      // Notify past clients (best-effort, via the push+notification primitive).
-      // Skipped for a resumed scheduled session: /api/live/go-live already
-      // sent the live_started fanout when it flipped the status.
-      try {
-        if (!resumed) {
-        const { data: clients } = await supabase.from('connections')
-          .select('client_id').eq('provider_id', user.id).eq('status', 'active')
-        const ids = [...new Set((clients ?? []).map((c: { client_id: string }) => c.client_id))]
-        if (ids.length > 0) {
-          await fetch('/api/push/notify', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              user_ids: ids,
-              type: 'live_started',
-              title: (profile?.display_name ?? 'A companion') + ' is live',
-              body: access === 'fans'
-                ? 'Fans only: join her fan club to watch'
-                : access === 'ticket' ? 'Join with a ' + ticket.toLocaleString() + ' coin ticket'
-                : priceNgn > 0 ? 'Join for ₦' + priceNgn.toLocaleString() : 'Join free now',
-              link: '/live/' + session.id,
-            }),
-          })
-        }
-        }
-      } catch { /* best-effort */ }
+      // No fanout from here any more: /api/live/start and
+      // /api/live/go-live both announce through the one server
+      // fanout (lib/live/fanout), so this page used to double
+      // notify her connections when it also sent from the browser.
 
       // Hand the preview tracks to the room and go present from
       // there: the room page is the one room for host and viewers,

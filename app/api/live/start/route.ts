@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
 import { readTicketBounds, cleanTeaserUrl } from '@/lib/live/access';
+import { notifyLiveStarted } from '@/lib/live/fanout';
 import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -160,6 +161,23 @@ export async function POST(req: NextRequest) {
       .select('id')
       .single();
     if (error) throw error;
+
+    // The one fanout (lib/live/fanout): an instant start announces
+    // to the same union a scheduled go-live does. Best effort: a
+    // fanout failure must never fail a start that already worked,
+    // so it is logged and left behind.
+    try {
+      await notifyLiveStarted(service, {
+        id: session.id,
+        provider_id: user.id,
+        title: cleanTitle,
+        access_mode: dbMode,
+        ticket_coins: ticket,
+        price_ngn: price,
+      });
+    } catch (fanoutError) {
+      console.error('[live/start] fanout failed', fanoutError);
+    }
 
     return NextResponse.json({
       ok: true,

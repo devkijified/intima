@@ -22,6 +22,7 @@ interface Notif {
 
 const ICONS: Record<string, any> = {
   live_started: Radio,
+  live_reminder: Bell,
   booking_request: Calendar,
   booking_accepted: Calendar,
   new_connection: Calendar,
