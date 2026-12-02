@@ -276,10 +276,10 @@ export function EndedScreen({
         </div>
 
         {!isSelf && hostId && (
-          <div className="mt-6 flex gap-2">
+          <div className="mt-6 flex flex-col gap-2">
             <button
               onClick={() => void toggleFollow()}
-              className={`flex min-h-[48px] flex-1 items-center justify-center rounded-full py-3 text-sm font-bold active:scale-[0.98] ${
+              className={`flex min-h-[48px] w-full items-center justify-center rounded-full px-6 py-3 text-center text-sm font-bold leading-snug active:scale-[0.98] ${
                 following
                   ? 'bg-white/12 text-white ring-1 ring-white/20'
                   : 'bg-primary text-white shadow-live-glow'
@@ -289,7 +289,7 @@ export function EndedScreen({
             </button>
             <Link
               href={`/companion/${session?.hostUsername ?? hostId}`}
-              className="flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-gold py-3 text-sm font-bold text-charcoal active:scale-[0.98]"
+              className="flex min-h-[48px] w-full items-center justify-center rounded-full bg-gold px-6 py-3 text-center text-sm font-bold leading-snug text-charcoal active:scale-[0.98]"
             >
               {fanClubLabel}
             </Link>
