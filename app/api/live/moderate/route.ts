@@ -9,13 +9,13 @@ import { publishToRoom, removeFromRoom, roomNameFor } from '@/lib/live/server';
  * POST /api/live/moderate
  * Moderation and stream settings for a live session.
  * Body: { sessionId, action, targetUserId?, targetUsername?, messageId?,
- *         pinnedText?, slowModeSeconds?, blockedWords? }.
+ *         pinnedText?, slowModeSeconds?, blockedWords?, chatMode? }.
  *
  * Authorization: the host (live_sessions.provider_id) can do everything.
  * Appointed moderators (stream_moderators) can only mute viewers,
  * delete messages, kick, and ban for the session. Host-only actions:
  * appoint_mod, remove_mod, set_pin, set_slow, set_blocked_words,
- * ban_all, unban.
+ * set_chat_mode, ban_all, unban.
  *
  * Deleting a message: chat travels as server-published LiveKit
  * data packets, so no server can pull a packet back. Deletion
@@ -35,6 +35,7 @@ const HOST_ONLY = new Set([
   'set_pin',
   'set_slow',
   'set_blocked_words',
+  'set_chat_mode',
   'ban_all',
   'unban',
 ]);
@@ -303,6 +304,25 @@ export async function POST(req: NextRequest) {
         .eq('id', sessionId);
       if (error) throw error;
       return NextResponse.json({ ok: true, slowModeSeconds: Math.round(secs) });
+    }
+
+    if (action === 'set_chat_mode') {
+      // The allowed values mirror the check constraint on
+      // live_sessions.chat_mode (migration 092). The chat send
+      // route enforces the mode on every message.
+      const mode = body.chatMode;
+      if (mode !== 'all' && mode !== 'followers' && mode !== 'fans' && mode !== 'off') {
+        return NextResponse.json(
+          { error: 'chatMode must be one of all, followers, fans, off' },
+          { status: 400 }
+        );
+      }
+      const { error } = await service
+        .from('live_sessions')
+        .update({ chat_mode: mode })
+        .eq('id', sessionId);
+      if (error) throw error;
+      return NextResponse.json({ ok: true, chatMode: mode });
     }
 
     if (action === 'set_blocked_words') {

@@ -25,14 +25,17 @@ import { CoinPrice } from '@/components/live/CoinPrice'
 import type { GiftCatalogItem } from '@/components/live/giftTypes'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Room, RoomEvent, Track, RemoteTrack, RemoteParticipant, VideoQuality, VideoPresets, ConnectionQuality, DisconnectReason, createLocalVideoTrack, createLocalAudioTrack, type LocalVideoTrack, type LocalAudioTrack, type RemoteTrackPublication, type TrackPublishOptions, type TrackPublication, type Participant } from 'livekit-client'
+import { Room, RoomEvent, Track, RemoteTrack, RemoteParticipant, VideoQuality, VideoPresets, ConnectionQuality, DisconnectReason, createLocalVideoTrack, createLocalAudioTrack, LocalVideoTrack, type LocalAudioTrack, type RemoteTrackPublication, type TrackPublishOptions, type TrackPublication, type Participant } from 'livekit-client'
 import { createClient } from '@/lib/supabase/client'
 import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
 import { LIVE_COPY } from '@/lib/live/copy'
 import { useLiveRoom, ReconnectLoop, noteStageGesture, soundRemembered, stageGestureSeen } from '@/lib/live/useLiveRoom'
+import { HostDock } from '@/components/live/room/HostDock'
+import { ModSheet } from '@/components/live/room/ModSheet'
+import { useLowBatteryWarning, useScreenAwake } from '@/components/live/room/useHostPresentation'
 import { takeHandoffTracks } from '@/lib/live/mediaHandoff'
 import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Lock, Radio, Send, Settings, ShareForward, X,
-  PictureInPicture2, Smartphone, Smile, Mic, MicOff, RefreshCw, Video, Volume2, XCircle } from '@/lib/icons'
+  PictureInPicture2, Smartphone, Smile, MicOff, Video, Volume2 } from '@/lib/icons'
 import EmojiPicker from '@/components/chat/EmojiPicker'
 import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
 
@@ -57,6 +60,26 @@ const QUALITY_OPTIONS: { value: QualityChoice; label: string }[] = [
   { value: 'low', label: 'Low' },
 ]
 const QUALITY_STORAGE_KEY = 'intima_live_quality'
+
+// Chat modes (live_sessions.chat_mode, migration 092), with the
+// plain-language line the host reads beside each one. The chat
+// send route enforces the mode; staff (host, co-host, moderators)
+// can always write.
+type ChatMode = 'all' | 'followers' | 'fans' | 'off'
+const CHAT_MODES: { value: ChatMode; label: string; help: string }[] = [
+  { value: 'all', label: 'Everyone', help: 'Anyone watching can comment.' },
+  {
+    value: 'followers',
+    label: 'Followers',
+    help: 'Only your followers and people connected with you can comment.',
+  },
+  { value: 'fans', label: 'Fans only', help: 'Only fan club members can comment.' },
+  {
+    value: 'off',
+    label: 'Off',
+    help: 'Comments are closed. Only you and your moderators can write.',
+  },
+]
 
 interface Stream {
   id: string
@@ -208,6 +231,25 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [hostMuted, setHostMuted] = useState(false)
   const [hostMicBlocked, setHostMicBlocked] = useState(false)
   const [endingStream, setEndingStream] = useState(false)
+  // True when this screen is the presenting host (boot decides,
+  // from the ?host=1 link plus the session owner). Drives the
+  // screen-awake and battery helpers, which are host-only.
+  const [presenting, setPresenting] = useState(false)
+  // Soft glow lighting: the camera feeds a canvas, the canvas
+  // stream is what gets published. The raw track keeps running
+  // unpublished underneath, so turning glow off is instant and
+  // flipping the camera turns glow off cleanly first.
+  const [glowOn, setGlowOn] = useState(false)
+  const [glowSupported] = useState(
+    () =>
+      typeof document !== 'undefined' &&
+      typeof HTMLCanvasElement !== 'undefined' &&
+      'captureStream' in HTMLCanvasElement.prototype
+  )
+  const glowCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const glowVideoRef = useRef<HTMLVideoElement | null>(null)
+  const glowRafRef = useRef(0)
+  const glowTrackRef = useRef<LocalVideoTrack | null>(null)
   const lastTapRef = useRef(0)
   const heartIdRef = useRef(0)
 
@@ -254,6 +296,9 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set())
   const blockedRef = useRef<Set<string>>(new Set())
   const [modTarget, setModTarget] = useState<ChatMsg | null>(null)
+  // Whether the person in the moderation sheet is already one of
+  // this stream's moderators (drives the sheet's toggle label).
+  const [modTargetIsMod, setModTargetIsMod] = useState(false)
   const [myId, setMyId] = useState<string | null>(null)
 
   // One watching screen per account: if this account is already
@@ -331,8 +376,19 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       .insert({ session_id: id, reporter_id: myId, reason: 'other' })
     setReportState(error ? 'idle' : 'sent')
   }, [id, myId, reportState, supabase])
+  // Host presentation helpers: keep her screen awake while she
+  // presents, and warn her about a low battery before it can
+  // end the show.
+  useScreenAwake(presenting && phase === 'live')
+  const { showLowBattery, dismissLowBattery } = useLowBatteryWarning(
+    presenting && phase === 'live'
+  )
   const [pinDraft, setPinDraft] = useState('')
   const [pinEditing, setPinEditing] = useState(false)
+  const [chatMode, setChatMode] = useState<ChatMode>('all')
+  // A controls-panel section to scroll to when the panel opens
+  // from a host dock door (guests, match, moderators).
+  const [panelFocus, setPanelFocus] = useState<string | null>(null)
   const [slowSel, setSlowSel] = useState(0)
   const [blockedDraft, setBlockedDraft] = useState('')
   const [modUsername, setModUsername] = useState('')
@@ -1128,6 +1184,13 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const republishHost = useCallback(async (room: Room, sessionId: string) => {
     const cam = hostCamRef.current
     if (!cam) return
+    // Glow never survives a reconnect: the processed track was
+    // published to the room that died. Tear the pipeline down
+    // and let the raw camera below carry the new room.
+    if (glowTrackRef.current) {
+      teardownGlowPipeline()
+      setGlowOn(false)
+    }
     if (cam.mediaStreamTrack.readyState !== 'live') {
       hostCamRef.current = null
       hostMicRef.current = null
@@ -1236,7 +1299,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
 
       const { data: session } = await supabase
         .from('live_sessions')
-        .select('id, provider_id, title, price_ngn, status, pinned_text, slow_mode_seconds, blocked_words, like_count')
+        .select('id, provider_id, title, price_ngn, status, pinned_text, slow_mode_seconds, blocked_words, like_count, chat_mode')
         .eq('id', id)
         .maybeSingle()
       if (cancelled) return
@@ -1254,10 +1317,12 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       const wantsHost = new URLSearchParams(window.location.search).get('host') === '1'
       const amHost = wantsHost && user.id === session.provider_id
       myRoleRef.current = amHost ? 'host' : 'viewer'
+      setPresenting(amHost)
       setPinnedText(session.pinned_text ?? null)
       setLikes(Number(session.like_count ?? 0) || 0)
       setPinDraft(session.pinned_text ?? '')
       setSlowSel(session.slow_mode_seconds ?? 0)
+      setChatMode((session.chat_mode as ChatMode | null) ?? 'all')
       setBlockedDraft((session.blocked_words ?? []).join(', '))
 
       const { data: mods } = await supabase
@@ -1621,7 +1686,277 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     [id]
   )
 
+  // Open the stream controls panel, optionally at one named
+  // section: the host dock's Guests, Match and Mods doors land
+  // on their section instead of the top of the panel.
+  const openPanelAt = useCallback((sectionId: string | null) => {
+    setPanelFocus(sectionId)
+    setPanelOpen(true)
+  }, [])
+
+  useEffect(() => {
+    if (!panelOpen || !panelFocus) return
+    const t = window.setTimeout(() => {
+      document.getElementById(panelFocus)?.scrollIntoView({ block: 'start' })
+      setPanelFocus(null)
+    }, 80)
+    return () => window.clearTimeout(t)
+  }, [panelOpen, panelFocus])
+
+  const applyChatMode = useCallback(
+    async (mode: ChatMode) => {
+      setChatMode(mode)
+      try {
+        await callModerate({ action: 'set_chat_mode', chatMode: mode })
+        setPanelMsg(
+          mode === 'off'
+            ? 'Chat is off. Only you and your moderators can comment.'
+            : 'Chat settings saved.'
+        )
+      } catch (e) {
+        setPanelMsg(e instanceof Error ? e.message : 'Could not save chat settings')
+      }
+    },
+    [callModerate]
+  )
+
+  /* --------------------- moderation sheet actions --------------------- */
+
+  // Hide a sender everywhere on this screen at once: their
+  // messages leave the feed and their id joins the blocked set
+  // the packet handler already honours.
+  const hideSenderLocally = useCallback((senderId: string) => {
+    const set = new Set(blockedRef.current)
+    set.add(senderId)
+    blockedRef.current = set
+    setBlockedIds(set)
+    setMessages((prev) => prev.filter((x) => x.senderId !== senderId))
+  }, [])
+
+  const handleModDelete = useCallback(async () => {
+    if (!modTarget) return
+    // Deletion is recorded server-side; subscribed clients hide
+    // this message id. Hide locally right away too.
+    try {
+      await callModerate({ action: 'delete_message', messageId: modTarget.id })
+    } catch {
+      /* local hide still applies */
+    }
+    const next = new Set(deletedRef.current)
+    next.add(modTarget.id)
+    deletedRef.current = next
+    setDeletedIds(next)
+    setModTarget(null)
+  }, [callModerate, modTarget])
+
+  const handleModMute = useCallback(async () => {
+    const senderId = modTarget?.senderId
+    if (!senderId) return
+    try {
+      await callModerate({ action: 'mute_viewer', targetUserId: senderId })
+    } catch {
+      /* fall through to the local hide */
+    }
+    hideSenderLocally(senderId)
+    setModTarget(null)
+  }, [callModerate, modTarget, hideSenderLocally])
+
+  const handleModKick = useCallback(async () => {
+    const senderId = modTarget?.senderId
+    if (!senderId) return
+    try {
+      await callModerate({ action: 'kick', targetUserId: senderId })
+    } catch {
+      /* fall through to the local hide */
+    }
+    hideSenderLocally(senderId)
+    setModTarget(null)
+  }, [callModerate, modTarget, hideSenderLocally])
+
+  const handleModBlock = useCallback(async () => {
+    const senderId = modTarget?.senderId
+    if (!senderId) return
+    const supabase = createClient()
+    await supabase.from('stream_moderation').insert({
+      session_id: id,
+      user_id: senderId,
+      action: 'block',
+    })
+    hideSenderLocally(senderId)
+    setModTarget(null)
+  }, [id, modTarget, hideSenderLocally])
+
+  const handleModBanAll = useCallback(async () => {
+    const senderId = modTarget?.senderId
+    if (!senderId) return
+    try {
+      await callModerate({ action: 'ban_all', targetUserId: senderId })
+    } catch {
+      /* fall through to the local hide */
+    }
+    hideSenderLocally(senderId)
+    setModTarget(null)
+  }, [callModerate, modTarget, hideSenderLocally])
+
+  const handleModToggleModerator = useCallback(async () => {
+    const senderId = modTarget?.senderId
+    if (!senderId) return
+    try {
+      await callModerate({
+        action: modTargetIsMod ? 'remove_mod' : 'appoint_mod',
+        targetUserId: senderId,
+      })
+      setModTargetIsMod((v) => !v)
+    } catch {
+      /* the sheet closes either way; the panel reports errors */
+    }
+    setModTarget(null)
+  }, [callModerate, modTarget, modTargetIsMod])
+
+  // The sheet's moderator toggle label needs the target's real
+  // status, read fresh each time the sheet opens on someone.
+  useEffect(() => {
+    setModTargetIsMod(false)
+    const senderId = modTarget?.senderId
+    const amHost = !!myId && !!hostId && myId === hostId
+    if (!senderId || !amHost) return
+    let live = true
+    ;(async () => {
+      const { data } = await supabase
+        .from('stream_moderators')
+        .select('id')
+        .eq('session_id', id)
+        .eq('moderator_id', senderId)
+        .maybeSingle()
+      if (live) setModTargetIsMod(!!data)
+    })()
+    return () => {
+      live = false
+    }
+  }, [modTarget, myId, hostId, id, supabase])
+
   /* --------------------------- host presenting --------------------------- */
+
+  /* --------------------------- soft glow --------------------------- */
+
+  // Stop the canvas pipeline and drop its track object. This
+  // never touches publications: callers unpublish first where a
+  // room is involved, or the room is already gone (reconnect,
+  // end), in which case the publication died with it.
+  const teardownGlowPipeline = useCallback(() => {
+    if (glowRafRef.current) cancelAnimationFrame(glowRafRef.current)
+    glowRafRef.current = 0
+    const processed = glowTrackRef.current
+    if (processed) {
+      try {
+        processed.stop()
+      } catch {
+        /* already stopped */
+      }
+      glowTrackRef.current = null
+    }
+    const video = glowVideoRef.current
+    if (video) {
+      video.pause()
+      video.srcObject = null
+      glowVideoRef.current = null
+    }
+    glowCanvasRef.current = null
+  }, [])
+
+  const disableGlow = useCallback(async () => {
+    const room = roomRef.current
+    const raw = hostCamRef.current
+    const processed = glowTrackRef.current
+    teardownGlowPipeline()
+    setGlowOn(false)
+    if (room && processed) {
+      try {
+        await room.localParticipant.unpublishTrack(processed)
+      } catch {
+        /* not published on this room */
+      }
+    }
+    if (room && raw && raw.mediaStreamTrack.readyState === 'live') {
+      try {
+        await room.localParticipant.publishTrack(raw, CAMERA_PUBLISH_OPTIONS)
+      } catch {
+        /* already published */
+      }
+      if (videoRef.current) raw.attach(videoRef.current)
+    }
+  }, [teardownGlowPipeline])
+
+  const enableGlow = useCallback(async () => {
+    const room = roomRef.current
+    const raw = hostCamRef.current
+    if (!room || room.state !== 'connected' || !raw || raw.mediaStreamTrack.readyState !== 'live') {
+      showChatError('Soft glow is not available on this phone')
+      return
+    }
+    try {
+      const settings = raw.mediaStreamTrack.getSettings()
+      const width = settings.width ?? 640
+      const height = settings.height ?? 480
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')
+      if (!ctx || typeof canvas.captureStream !== 'function') {
+        throw new Error('canvas capture unavailable')
+      }
+      const video = document.createElement('video')
+      video.muted = true
+      video.playsInline = true
+      video.srcObject = new MediaStream([raw.mediaStreamTrack])
+      await video.play()
+      // A gentle light lift only: a touch more brightness,
+      // contrast and warmth of colour. No reshaping, ever.
+      const draw = () => {
+        try {
+          ctx.filter = 'brightness(1.08) contrast(1.02) saturate(1.05)'
+          ctx.drawImage(video, 0, 0, width, height)
+        } catch {
+          /* a dropped frame is fine */
+        }
+        glowRafRef.current = requestAnimationFrame(draw)
+      }
+      draw()
+      const stream = canvas.captureStream(30)
+      const canvasTrack = stream.getVideoTracks()[0]
+      if (!canvasTrack) throw new Error('no canvas track')
+      const processed = new LocalVideoTrack(canvasTrack)
+      // The canvas track is the camera for every rule that cares:
+      // stamp the source before publishing, like the handoff
+      // tracks in publishHostTracks.
+      processed.source = Track.Source.Camera
+      glowCanvasRef.current = canvas
+      glowVideoRef.current = video
+      glowTrackRef.current = processed
+      await room.localParticipant.unpublishTrack(raw)
+      await room.localParticipant.publishTrack(processed, CAMERA_PUBLISH_OPTIONS)
+      if (videoRef.current) processed.attach(videoRef.current)
+      setGlowOn(true)
+    } catch {
+      teardownGlowPipeline()
+      setGlowOn(false)
+      // Whatever went wrong, viewers keep the plain camera.
+      if (room.state === 'connected' && raw.mediaStreamTrack.readyState === 'live') {
+        try {
+          await room.localParticipant.publishTrack(raw, CAMERA_PUBLISH_OPTIONS)
+        } catch {
+          /* already published */
+        }
+        if (videoRef.current) raw.attach(videoRef.current)
+      }
+      showChatError('Soft glow is not available on this phone')
+    }
+  }, [showChatError, teardownGlowPipeline])
+
+  const toggleGlow = useCallback(() => {
+    if (glowOn) void disableGlow()
+    else void enableGlow()
+  }, [glowOn, disableGlow, enableGlow])
 
   // No handoff from the studio (the preview never ran): the
   // camera and microphone are created inside this tap, which is
@@ -1633,6 +1968,17 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     if (!room || room.state !== 'connected' || hostCamBusy) return
     setHostCamBusy(true)
     try {
+      // A stale glow publication from a camera that died comes
+      // down first; the fresh camera starts plain.
+      if (glowTrackRef.current) {
+        try {
+          await room.localParticipant.unpublishTrack(glowTrackRef.current)
+        } catch {
+          /* not published on this room */
+        }
+        teardownGlowPipeline()
+        setGlowOn(false)
+      }
       const cam = await createLocalVideoTrack({ facingMode: 'user' })
       let mic: LocalAudioTrack | null = null
       try {
@@ -1659,7 +2005,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     } finally {
       setHostCamBusy(false)
     }
-  }, [hostCamBusy, id, showChatError])
+  }, [hostCamBusy, id, showChatError, teardownGlowPipeline])
 
   const hostToggleMute = useCallback(async () => {
     const mic = hostMicRef.current
@@ -1696,6 +2042,20 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     const room = roomRef.current
     const current = hostCamRef.current
     if (!room || !current) return
+    // Glow does not survive a flip: the processed publication
+    // comes down and the new camera starts plain. Rebinding the
+    // canvas mid-flip risks publishing a frozen frame; a clean
+    // off is the honest behaviour, and she can tap Glow again.
+    if (glowTrackRef.current) {
+      const processed = glowTrackRef.current
+      teardownGlowPipeline()
+      setGlowOn(false)
+      try {
+        await room.localParticipant.unpublishTrack(processed)
+      } catch {
+        /* not published on this room */
+      }
+    }
     const next = hostFacingRef.current === 'user' ? 'environment' : 'user'
     try {
       const fresh = await createLocalVideoTrack({ facingMode: next })
@@ -1737,12 +2097,13 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         /* retried above; leaving the room must never trap the host */
       })
     }
+    teardownGlowPipeline()
     roomRef.current?.disconnect()
     roomRef.current = null
     hostCamRef.current?.stop()
     hostMicRef.current?.stop()
     router.push(`/models/live/ended?id=${id}`)
-  }, [endingStream, id, router])
+  }, [endingStream, id, router, teardownGlowPipeline])
 
   const fetchPk = useCallback(async () => {
     try {
@@ -2595,43 +2956,40 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         </div>
       )}
 
-      {/* Host dock: mute, flip and End over her own stage, above
-          the chat bar. The same glass pill the studio carried. */}
+      {/* Host dock: her tools and the End button, pinned above
+          the chat bar (components/live/room/HostDock). */}
       {isHostMe && !needsCamera && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-24 z-20 flex justify-center px-4 lg:bottom-6">
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-black/55 p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
-            {!hostMicBlocked && (
-              <Tooltip label={hostMuted ? 'Unmute' : 'Mute'}>
-                <button
-                  onClick={hostToggleMute}
-                  aria-label={hostMuted ? 'Unmute' : 'Mute'}
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white transition-transform active:scale-95"
-                >
-                  {hostMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-                </button>
-              </Tooltip>
-            )}
-            <Tooltip label="Flip camera">
-              <button
-                onClick={hostFlipCamera}
-                aria-label="Flip camera"
-                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white transition-transform active:scale-95"
-              >
-                <RefreshCw className="h-5 w-5" />
-              </button>
-            </Tooltip>
-            <span className="mx-1 h-6 w-px bg-white/20" />
-            <Tooltip label="End stream">
-              <button
-                onClick={hostEndStream}
-                disabled={endingStream}
-                aria-label="End stream"
-                className="flex h-12 items-center gap-2 rounded-full bg-red-600 px-5 text-sm font-bold text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
-              >
-                <XCircle className="h-5 w-5" /> End
-              </button>
-            </Tooltip>
-          </div>
+        <HostDock
+          micBlocked={hostMicBlocked}
+          muted={hostMuted}
+          onToggleMute={hostToggleMute}
+          onFlip={hostFlipCamera}
+          glowAvailable={glowSupported}
+          glowOn={glowOn}
+          onToggleGlow={toggleGlow}
+          onOpenGuests={() => openPanelAt('panel-sec-guests')}
+          onOpenMatch={() => openPanelAt('panel-sec-match')}
+          onOpenMods={() => openPanelAt('panel-sec-mods')}
+          onOpenMore={() => openPanelAt(null)}
+          ending={endingStream}
+          onEnd={hostEndStream}
+        />
+      )}
+
+      {/* Host battery warning: one dismissible line, only while
+          the battery is low and unplugged. */}
+      {isHostMe && showLowBattery && (
+        <div className="absolute inset-x-0 top-[calc(max(env(safe-area-inset-top),12px)+108px)] z-20 flex justify-center px-4">
+          <span className="flex items-center gap-2 rounded-full bg-black/70 py-1.5 pl-4 pr-1.5 text-sm font-medium text-white backdrop-blur-sm">
+            Plug in to keep your live steady
+            <button
+              onClick={dismissLowBattery}
+              aria-label="Dismiss battery warning"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white active:scale-95"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </span>
         </div>
       )}
 
@@ -2768,80 +3126,20 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         />
       )}
 
-      {/* Host moderation sheet */}
+      {/* Moderation sheet: tap a name in chat (components/live/room/ModSheet) */}
       {modTarget && (
-        <div className="absolute inset-0 z-30 flex items-end justify-center bg-black/60" onClick={() => setModTarget(null)}>
-          <div className="w-full rounded-t-3xl border-t border-white/10 bg-live-surface p-5 pb-[max(2rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
-            <p className="text-center text-sm font-bold text-white">{modTarget.name}</p>
-            <div className="mt-4 space-y-2">
-              <button
-                onClick={async () => {
-                  // Deletion is recorded server-side; subscribed clients
-                  // hide this message id. Hide locally right away too.
-                  try {
-                    await callModerate({ action: 'delete_message', messageId: modTarget.id })
-                  } catch {
-                    /* local hide still applies */
-                  }
-                  const next = new Set(deletedRef.current)
-                  next.add(modTarget.id)
-                  deletedRef.current = next
-                  setDeletedIds(next)
-                  setModTarget(null)
-                }}
-                className="w-full min-h-[44px] rounded-2xl bg-white/10 py-3 text-sm font-semibold text-white"
-              >
-                Delete this message
-              </button>
-              {modTarget.senderId && (
-                <button
-                  onClick={async () => {
-                    if (!modTarget.senderId) return
-                    try {
-                      await callModerate({ action: 'mute_viewer', targetUserId: modTarget.senderId })
-                    } catch {
-                      /* fall through to the local hide */
-                    }
-                    const set = new Set(blockedRef.current)
-                    set.add(modTarget.senderId)
-                    blockedRef.current = set
-                    setBlockedIds(set)
-                    setMessages((prev) => prev.filter((x) => x.senderId !== modTarget.senderId))
-                    setModTarget(null)
-                  }}
-                  className="w-full min-h-[44px] rounded-2xl bg-white/10 py-3 text-sm font-semibold text-white"
-                >
-                  Mute for this stream
-                </button>
-              )}
-              {isHostMe && modTarget.senderId && (
-                <button
-                  onClick={async () => {
-                    if (!modTarget.senderId) return
-                    const supabase = createClient()
-                    await supabase.from('stream_moderation').insert({
-                      session_id: id,
-                      user_id: modTarget.senderId,
-                      action: 'block',
-                    })
-                    const set = new Set(blockedRef.current)
-                    set.add(modTarget.senderId)
-                    blockedRef.current = set
-                    setBlockedIds(set)
-                    setMessages((prev) => prev.filter((x) => x.senderId !== modTarget.senderId))
-                    setModTarget(null)
-                  }}
-                  className="w-full min-h-[44px] rounded-2xl bg-red-500/15 py-3 text-sm font-semibold text-red-300"
-                >
-                  Block from this stream
-                </button>
-              )}
-              <button onClick={() => setModTarget(null)} className="w-full min-h-[44px] py-2 text-sm text-white/55">
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
+        <ModSheet
+          target={modTarget}
+          isHost={isHostMe}
+          targetIsModerator={modTargetIsMod}
+          onDelete={handleModDelete}
+          onMute={handleModMute}
+          onKick={handleModKick}
+          onBlock={handleModBlock}
+          onBanAll={handleModBanAll}
+          onToggleModerator={handleModToggleModerator}
+          onClose={() => setModTarget(null)}
+        />
       )}
 
       {/* Stream controls panel: video quality for every viewer, plus
@@ -2888,8 +3186,59 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
             </div>
             {isHostMe && (
               <div className="mt-4 space-y-5">
+                {/* Chat settings: who can comment, plus slow mode */}
+                <div id="panel-sec-chat" className="scroll-mt-2">
+                  <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
+                    Who can comment
+                    <HelpTip text="Choose who can comment in this live. It takes effect right away, and you and your moderators can always comment." />
+                  </p>
+                  <div className="mt-2 space-y-2">
+                    {CHAT_MODES.map((m) => (
+                      <button
+                        key={m.value}
+                        onClick={() => void applyChatMode(m.value)}
+                        aria-pressed={chatMode === m.value}
+                        className={
+                          chatMode === m.value
+                            ? 'w-full rounded-2xl bg-primary px-4 py-3 text-left'
+                            : 'w-full rounded-2xl bg-white/10 px-4 py-3 text-left'
+                        }
+                      >
+                        <span className="block text-sm font-bold text-white">{m.label}</span>
+                        <span
+                          className={`mt-0.5 block text-sm ${
+                            chatMode === m.value ? 'text-white/80' : 'text-white/55'
+                          }`}
+                        >
+                          {m.help}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-4 text-[11px] font-bold uppercase tracking-wide text-white/40">Slow mode</p>
+                  <select
+                    value={slowSel}
+                    onChange={async (e) => {
+                      const v = Number(e.target.value)
+                      setSlowSel(v)
+                      try {
+                        await callModerate({ action: 'set_slow', slowModeSeconds: v })
+                        setPanelMsg(v === 0 ? 'Slow mode off.' : `Slow mode set to ${v}s.`)
+                      } catch (err) {
+                        setPanelMsg(err instanceof Error ? err.message : 'Could not set slow mode')
+                      }
+                    }}
+                    className="mt-2 min-h-[44px] w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
+                  >
+                    <option value={0}>Off</option>
+                    <option value={5}>5 seconds between messages</option>
+                    <option value={10}>10 seconds between messages</option>
+                    <option value={30}>30 seconds between messages</option>
+                  </select>
+                </div>
+
                 {/* Pin */}
-                <div>
+                <div id="panel-sec-pin" className="scroll-mt-2">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Pinned message</p>
                   {pinEditing ? (
                     <div className="mt-2 flex gap-2">
@@ -2951,32 +3300,8 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                   )}
                 </div>
 
-                {/* Slow mode */}
-                <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Slow mode</p>
-                  <select
-                    value={slowSel}
-                    onChange={async (e) => {
-                      const v = Number(e.target.value)
-                      setSlowSel(v)
-                      try {
-                        await callModerate({ action: 'set_slow', slowModeSeconds: v })
-                        setPanelMsg(v === 0 ? 'Slow mode off.' : `Slow mode set to ${v}s.`)
-                      } catch (err) {
-                        setPanelMsg(err instanceof Error ? err.message : 'Could not set slow mode')
-                      }
-                    }}
-                    className="mt-2 min-h-[44px] w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
-                  >
-                    <option value={0}>Off</option>
-                    <option value={5}>5 seconds between messages</option>
-                    <option value={10}>10 seconds between messages</option>
-                    <option value={30}>30 seconds between messages</option>
-                  </select>
-                </div>
-
                 {/* Blocked words */}
-                <div>
+                <div id="panel-sec-words" className="scroll-mt-2">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Blocked words</p>
                   <div className="mt-2 flex gap-2">
                     <input
@@ -3005,7 +3330,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 </div>
 
                 {/* Moderators */}
-                <div>
+                <div id="panel-sec-mods" className="scroll-mt-2">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Moderators</p>
                   <div className="mt-2 flex gap-2">
                     <input
@@ -3048,7 +3373,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 </div>
 
                 {/* Co-host */}
-                <div>
+                <div id="panel-sec-guests" className="scroll-mt-2">
                   <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
                     Co-host
                     <HelpTip text="Invite another companion by username and, once they accept, they join this stream live on camera beside you." />
@@ -3089,7 +3414,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 </div>
 
                 {/* PK battle */}
-                <div>
+                <div id="panel-sec-match" className="scroll-mt-2">
                   <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
                     PK battle
                     <HelpTip text="A PK is a 10 minute gift contest against another live host. Viewers on both sides send gifts, the host with the most gift coins wins, and every gift still pays out as normal earnings." />
