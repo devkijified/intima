@@ -16,9 +16,14 @@ import { LIVE_COPY } from '@/lib/live/copy';
  *   - fans (Premium): only the host, an accepted co-host, an appointed
  *     moderator, or an effective fan club subscriber gets in. Anyone
  *     else is refused with 403 { error: 'fans_only' }, never a token.
- *   - paid (price_ngn > 0, not public): the viewer must hold an active
- *     paid connection, an effective fan club subscription with the
- *     host (fans enter free), OR be the host.
+ *   - ticketed (ticket_coins > 0): the viewer must hold a
+ *     live_tickets row for this session, be an accepted co-host or
+ *     an appointed moderator, or be an effective fan club subscriber
+ *     when the host set fans_free. Anyone else is refused with
+ *     402 { error: 'ticket_required' }, never a token. No connection
+ *     is asked for anywhere in live: the old naira paid gate, which
+ *     demanded a paid connection, is retired, and a legacy session
+ *     priced in naira with no ticket price is simply an open room.
  *   - public: anyone signed in.
  * A live_bans row for this host and caller (scope 'all', or scope
  * 'session' for this session) refuses every role with the banned
@@ -70,7 +75,7 @@ export async function POST(req: NextRequest) {
 
     const { data: session } = await supabase
       .from('live_sessions')
-      .select('id, provider_id, status, is_public, price_ngn, livekit_room, access_mode')
+      .select('id, provider_id, status, is_public, price_ngn, livekit_room, access_mode, ticket_coins, fans_free')
       .eq('id', sessionId)
       .single();
 
@@ -160,32 +165,50 @@ export async function POST(req: NextRequest) {
       if (!allowed) {
         return NextResponse.json({ error: 'fans_only' }, { status: 403 });
       }
-    } else {
-      // Paid room gate: host always in; others need an active
-      // connection or an effective fan club subscription with the
-      // host. Fans enter free: their subscription already paid the
-      // platform its cut, so this check grants the token without
-      // charging and without writing any payment rows.
-      if (!isHost && !session.is_public && (session.price_ngn ?? 0) > 0) {
-        const { data: conn } = await supabase
-          .from('connections')
+    } else if (!isHost && (session.ticket_coins ?? 0) > 0) {
+      // Ticketed room gate: a live_tickets row lets the viewer in.
+      // Fan club members enter free when the host set fans_free
+      // (the column default): their subscription already paid the
+      // platform its cut, so no ticket is sold to them. An accepted
+      // co-host or an appointed moderator keeps their working
+      // access. Everyone else buys through /api/live/ticket; no
+      // connection fee is requested anywhere in live.
+      let allowed = false;
+      const { data: cohost } = await supabase
+        .from('live_cohosts')
+        .select('id')
+        .eq('session_id', sessionId)
+        .eq('cohost_id', user.id)
+        .eq('status', 'accepted')
+        .maybeSingle();
+      if (cohost) allowed = true;
+      if (!allowed) {
+        const { data: mod } = await supabase
+          .from('stream_moderators')
           .select('id')
-          .eq('client_id', user.id)
-          .eq('provider_id', session.provider_id)
-          .eq('status', 'active')
-          .limit(1)
+          .eq('session_id', sessionId)
+          .eq('moderator_id', user.id)
           .maybeSingle();
-        let allowed = !!conn;
-        if (!allowed) {
-          allowed = await hasEffectiveSubscription(
-            supabase,
-            user.id,
-            session.provider_id
-          );
-        }
-        if (!allowed) {
-          return NextResponse.json({ error: 'This is a paid stream' }, { status: 402 });
-        }
+        if (mod) allowed = true;
+      }
+      if (!allowed) {
+        const { data: ticket } = await supabase
+          .from('live_tickets')
+          .select('id')
+          .eq('session_id', sessionId)
+          .eq('user_id', user.id)
+          .maybeSingle();
+        if (ticket) allowed = true;
+      }
+      if (!allowed && session.fans_free !== false) {
+        allowed = await hasEffectiveSubscription(
+          supabase,
+          user.id,
+          session.provider_id
+        );
+      }
+      if (!allowed) {
+        return NextResponse.json({ error: 'ticket_required' }, { status: 402 });
       }
     }
 

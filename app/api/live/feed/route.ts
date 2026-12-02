@@ -20,9 +20,12 @@ import { serviceDb } from '@/lib/supabase/service';
  * Access kind and the locked flag mirror the token route and
  * lib/live/access exactly: fans admits the host, an accepted
  * co-host, an appointed moderator, or an effective subscriber;
- * any other room admits the host, a co-host, a subscriber, a
- * ticket holder, anyone when the session is public or free, or
- * an active connection holder.
+ * a ticketed room admits the host, a co-host, a moderator, a
+ * ticket holder, or a subscriber when the host set fans_free
+ * (a null fans_free counts as on); any other room admits the
+ * host, a co-host, a subscriber, a ticket holder, anyone when
+ * the session is public or free, or an active connection
+ * holder.
  *
  * ?cursor= is an opaque offset into the ranked list. ?around=
  * returns the window that contains that session (deep links),
@@ -44,6 +47,7 @@ interface SessionRow {
   price_ngn: number;
   access_mode: string | null;
   ticket_coins: number | null;
+  fans_free: boolean | null;
   viewer_count: number;
   like_count: number | string;
   featured: boolean;
@@ -91,7 +95,7 @@ export async function GET(req: NextRequest) {
       service
         .from('live_sessions')
         .select(
-          'id, provider_id, title, is_public, price_ngn, access_mode, ticket_coins, viewer_count, like_count, featured, teaser_url, created_at'
+          'id, provider_id, title, is_public, price_ngn, access_mode, ticket_coins, fans_free, viewer_count, like_count, featured, teaser_url, created_at'
         )
         .eq('status', 'live')
         .order('created_at', { ascending: false })
@@ -291,11 +295,15 @@ export async function GET(req: NextRequest) {
         cohostSessions.has(s.id) ||
         (access === 'fans'
           ? moderatorSessions.has(s.id) || isSubscriber
-          : isSubscriber ||
-            ticketSessions.has(s.id) ||
-            s.is_public ||
-            (s.price_ngn ?? 0) <= 0 ||
-            connectionHosts.has(s.provider_id));
+          : access === 'ticket'
+            ? moderatorSessions.has(s.id) ||
+              ticketSessions.has(s.id) ||
+              (s.fans_free !== false && isSubscriber)
+            : isSubscriber ||
+              ticketSessions.has(s.id) ||
+              s.is_public ||
+              (s.price_ngn ?? 0) <= 0 ||
+              connectionHosts.has(s.provider_id));
       return {
         id: s.id,
         title: s.title,

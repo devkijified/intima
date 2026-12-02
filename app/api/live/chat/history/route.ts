@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
     const service = serviceDb();
     const { data: session } = await service
       .from('live_sessions')
-      .select('id, provider_id, status, is_public, price_ngn, access_mode, livekit_room')
+      .select('id, provider_id, status, is_public, price_ngn, ticket_coins, fans_free, access_mode, livekit_room')
       .eq('id', sessionId)
       .single();
     if (!session) {

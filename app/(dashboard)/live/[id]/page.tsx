@@ -1,7 +1,6 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { RequestConnectionModal } from '@/components/connections/RequestConnectionModal'
 import { GiftLeaderboard } from '@/components/live/GiftLeaderboard'
 import { TopBar } from '@/components/live/room/TopBar'
 import { CompanionSheet } from '@/components/live/room/CompanionSheet'
@@ -11,6 +10,7 @@ import { BottomBar } from '@/components/live/room/BottomBar'
 import { StageVideo } from '@/components/live/room/StageVideo'
 import { useFollow } from '@/components/live/room/useFollow'
 import { EndedScreen } from '@/components/live/room/EndedScreen'
+import { TicketGate } from '@/components/live/room/TicketGate'
 import { LivePager } from '@/components/live/feed/LivePager'
 import { setPagerLocked } from '@/lib/live/pagerBus'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
@@ -34,7 +34,7 @@ import { HostDock } from '@/components/live/room/HostDock'
 import { ModSheet } from '@/components/live/room/ModSheet'
 import { useLowBatteryWarning, useScreenAwake } from '@/components/live/room/useHostPresentation'
 import { takeHandoffTracks } from '@/lib/live/mediaHandoff'
-import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Lock, Radio, Send, Settings, ShareForward, X,
+import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Radio, Send, Settings, ShareForward, X,
   PictureInPicture2, Smartphone, Smile, MicOff, Video, Volume2 } from '@/lib/icons'
 import EmojiPicker from '@/components/chat/EmojiPicker'
 import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
@@ -86,6 +86,10 @@ interface Stream {
   provider_id: string
   title: string
   price_ngn: number
+  ticket_coins: number
+  fans_free: boolean
+  teaser_url: string | null
+  access_mode: string
   status: string
   pinned_text: string | null
   slow_mode_seconds: number
@@ -179,23 +183,25 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     try {
       const raw = sessionStorage.getItem('intima_gift_return')
       if (!raw) return
-      const stash = JSON.parse(raw) as { sessionId?: string; giftId?: string | null }
+      const stash = JSON.parse(raw) as { sessionId?: string; giftId?: string | null; purpose?: string }
       if (stash.sessionId === id) {
+        sessionStorage.removeItem('intima_gift_return')
+        // A ticket top-up return is not a gift return: the boot
+        // lands on the ticket gate again with the new balance, so
+        // there is no panel to reopen here.
+        if (stash.purpose === 'ticket') return
         setGiftReturnId(stash.giftId ?? null)
         setGiftPanelView('gifts')
         setGiftOpen(true)
-        sessionStorage.removeItem('intima_gift_return')
       }
     } catch {
       /* storage unavailable */
     }
   }, [id])
 
-  const [phase, setPhase] = useState<'loading' | 'live' | 'ended' | 'unauthorized' | 'paid' | 'fansonly' | 'elsewhere' | 'hostelsewhere' | 'notice'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'live' | 'ended' | 'unauthorized' | 'ticket' | 'fansonly' | 'elsewhere' | 'hostelsewhere' | 'notice'>('loading')
   const [noticeText, setNoticeText] = useState('')
   const [stream, setStream] = useState<Stream | null>(null)
-  const [paidPrice, setPaidPrice] = useState(0)
-  const [showConnectModal, setShowConnectModal] = useState(false)
 
   const videoRef = useRef<HTMLVideoElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -893,7 +899,6 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     audienceOpen ||
     companionOpen ||
     moreOpen ||
-    showConnectModal ||
     showLiveEmoji
   useEffect(() => {
     setPagerLocked(pagerLocked)
@@ -1299,7 +1304,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
 
       const { data: session } = await supabase
         .from('live_sessions')
-        .select('id, provider_id, title, price_ngn, status, pinned_text, slow_mode_seconds, blocked_words, like_count, chat_mode')
+        .select('id, provider_id, title, price_ngn, ticket_coins, fans_free, teaser_url, access_mode, status, pinned_text, slow_mode_seconds, blocked_words, like_count, chat_mode')
         .eq('id', id)
         .maybeSingle()
       if (cancelled) return
@@ -1405,8 +1410,17 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         return
       }
       if (tokenRes.status === 402) {
-        setPaidPrice(session.price_ngn ?? 0)
-        setPhase('paid')
+        // The only 402 left in live is the ticket gate: this room
+        // takes a coin ticket and the viewer does not hold one yet
+        // (and is not a fan entering free). The gate sells it and
+        // its success callback re-runs this boot, which re-mints
+        // the token and walks the viewer in without a reload.
+        const j = await tokenRes.json().catch(() => ({}))
+        if (j.error === 'ticket_required' && (session.ticket_coins ?? 0) > 0) {
+          setPhase('ticket')
+          return
+        }
+        setPhase('ended')
         return
       }
       if (tokenRes.status === 403) {
@@ -2600,52 +2614,31 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     )
   }
 
-  if (phase === 'paid') {
-    return (
-      <>
-      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
-        {stream?.provider?.avatar_url && (
-          <img
-            src={stream.provider.avatar_url}
-            alt=""
-            className="absolute inset-0 h-full w-full object-cover opacity-30 blur-sm"
-            draggable={false}
-          />
-        )}
-        <div className="live-glass relative w-full max-w-sm rounded-3xl p-6 text-center">
-          <Lock className="mx-auto h-10 w-10 text-champagne" />
-          <h2 className="mt-3 font-display text-xl font-semibold text-white">Paid stream</h2>
-          <p className="mt-1 text-sm text-white/65">
-            {stream?.provider?.display_name} set a join fee for this stream.
-          </p>
-          <p className="mt-3 text-3xl font-bold text-white">₦{paidPrice.toLocaleString()}</p>
-          <button
-            onClick={() => setShowConnectModal(true)}
-            className="mt-4 w-full rounded-full bg-gold py-3 text-sm font-bold text-charcoal hover:bg-gold/90"
-          >
-            Connect to join
-          </button>
-          <p className="mt-2 text-sm text-white/45">
-            Connecting unlocks chat, calls, and this stream.
-          </p>
-          <Link href="/live" className="mt-4 inline-block text-sm font-medium text-champagne">
-            Back to live
-          </Link>
+  if (phase === 'ticket') {
+    // Ticketed room, no ticket held: the gate sells the ticket in
+    // coins and, on success, re-runs the boot (bootNonce) so the
+    // token re-mints and the viewer enters without a reload. No
+    // connection is requested anywhere in live any more.
+    if (!stream) {
+      return (
+        <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center bg-live-void">
+          <div className="h-10 w-10 animate-spin rounded-full border-2 border-white/20 border-t-white" />
         </div>
-      </div>
-      {showConnectModal && stream?.provider && (
-        <RequestConnectionModal
-          providerId={stream.provider_id}
-          providerName={stream.provider.display_name ?? 'Host'}
-          providerAvatarUrl={stream.provider.avatar_url ?? null}
-          onClose={() => setShowConnectModal(false)}
-          onConnected={() => {
-            setShowConnectModal(false)
-            window.location.reload()
-          }}
-        />
-      )}
-    </>
+      )
+    }
+    return (
+      <TicketGate
+        sessionId={id}
+        title={stream.title}
+        hostName={stream.provider?.display_name ?? 'Your Companion'}
+        hostAvatar={stream.provider?.avatar_url ?? null}
+        teaserUrl={stream.teaser_url}
+        ticketCoins={stream.ticket_coins}
+        onSuccess={() => {
+          setPhase('loading')
+          setBootNonce((n) => n + 1)
+        }}
+      />
     )
   }
 

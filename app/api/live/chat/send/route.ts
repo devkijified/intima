@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
     const { data: session } = await service
       .from('live_sessions')
       .select(
-        'id, provider_id, status, is_public, price_ngn, access_mode, chat_mode, slow_mode_seconds, blocked_words, livekit_room'
+        'id, provider_id, status, is_public, price_ngn, ticket_coins, fans_free, access_mode, chat_mode, slow_mode_seconds, blocked_words, livekit_room'
       )
       .eq('id', sessionId)
       .single();

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
+import { readTicketBounds, cleanTeaserUrl } from '@/lib/live/access';
 import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -11,10 +12,16 @@ import { LIVE_COPY } from '@/lib/live/copy';
  * studio. This lives server-side (the studio used to insert the row
  * from the browser) because access mode needs a server judgement:
  * a fans (Premium) stream may only be created by a companion who
- * clears the eligibility bar in lib/live/premium.ts. Public and paid
- * are never gated by that bar.
+ * clears the eligibility bar in lib/live/premium.ts. Public and
+ * ticketed are never gated by that bar.
  *
- * Body: { title?, accessMode?: 'public' | 'paid' | 'fans', priceNgn? }.
+ * Body: { title?, accessMode?: 'public' | 'paid' | 'fans' |
+ * 'ticket', priceNgn?, ticketCoins?, fansFree?, teaserUrl? }.
+ * 'ticket' is a Ticketed Room: the price is in coins, stored on
+ * ticket_coins with access_mode 'paid' (the database constraint
+ * predates coin tickets) and price_ngn 0. The legacy 'paid' body,
+ * a naira price with a connection gate, is still accepted for old
+ * clients; new sessions are never gated on a connection.
  * Without accessMode the mode is derived from the price, as before:
  * a price means paid, no price means public.
  */
@@ -40,7 +47,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { title, accessMode, priceNgn } = await req.json();
+    const { title, accessMode, priceNgn, ticketCoins, fansFree, teaserUrl } = await req.json();
     const cleanTitle =
       typeof title === 'string' && title.trim()
         ? title.trim().slice(0, 80)
@@ -62,7 +69,7 @@ export async function POST(req: NextRequest) {
     }
     const rawPrice = Math.max(0, Math.round(Number(priceNgn ?? 0)) || 0);
     const mode =
-      accessMode === 'public' || accessMode === 'paid' || accessMode === 'fans'
+      accessMode === 'public' || accessMode === 'paid' || accessMode === 'fans' || accessMode === 'ticket'
         ? accessMode
         : rawPrice > 0
           ? 'paid'
@@ -79,6 +86,24 @@ export async function POST(req: NextRequest) {
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY!
     );
+
+    // Ticketed Room: the price is coins, bounded by the platform
+    // settings. Validated here as well as in the studio, so no
+    // client can set a ticket outside the allowed range.
+    let ticket = 0;
+    if (mode === 'ticket') {
+      ticket = Math.round(Number(ticketCoins ?? 0)) || 0;
+      const bounds = await readTicketBounds(service);
+      if (ticket < bounds.min || ticket > bounds.max) {
+        return NextResponse.json(
+          {
+            error: `Ticket price must be between ${bounds.min.toLocaleString()} and ${bounds.max.toLocaleString()} coins.`,
+          },
+          { status: 400 }
+        );
+      }
+    }
+    const teaser = cleanTeaserUrl(teaserUrl);
 
     if (mode === 'fans') {
       const result = await getPremiumEligibility(service, user.id);
@@ -101,18 +126,26 @@ export async function POST(req: NextRequest) {
       .eq('status', 'live');
 
     const roomName = `intima-${user.id.slice(0, 8)}-${Date.now().toString(36)}`;
+    // A ticketed room stores access_mode 'paid' (the constraint
+    // predates coin tickets) with the price on ticket_coins and
+    // price_ngn 0; the gates tell the two apart by ticket_coins.
+    const dbMode = mode === 'ticket' ? 'paid' : mode;
     const { data: session, error } = await service
       .from('live_sessions')
       .insert({
         provider_id: user.id,
         title: cleanTitle,
-        // Paid stays unlisted until the ticket is paid; public and
-        // fans list openly (fans entry is gated by the token route).
-        is_public: mode !== 'paid',
+        // Paid and ticketed stay unlisted until entry is granted;
+        // public and fans list openly (entry is gated by the
+        // token route and the feed's locked posters).
+        is_public: dbMode !== 'paid',
         price_ngn: price,
+        ticket_coins: ticket,
+        fans_free: typeof fansFree === 'boolean' ? fansFree : true,
+        teaser_url: teaser,
         status: 'live',
         livekit_room: roomName,
-        access_mode: mode,
+        access_mode: dbMode,
         started_at: new Date().toISOString(),
       })
       .select('id')
@@ -125,6 +158,7 @@ export async function POST(req: NextRequest) {
         id: session.id,
         access_mode: mode,
         price_ngn: price,
+        ticket_coins: ticket,
         livekit_room: roomName,
       },
     });

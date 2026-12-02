@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
 
     const { data: session } = await service
       .from('live_sessions')
-      .select('id, provider_id, status, title, price_ngn, access_mode')
+      .select('id, provider_id, status, title, price_ngn, ticket_coins, access_mode')
       .eq('id', sessionId)
       .single();
     if (!session) {
@@ -94,9 +94,11 @@ export async function POST(req: NextRequest) {
         body:
           session.access_mode === 'fans'
             ? `${session.title}. Fans only: join her fan club to watch.`
-            : (session.price_ngn ?? 0) > 0
-              ? `${session.title}. Join for ₦${(session.price_ngn ?? 0).toLocaleString()}`
-              : `${session.title}. Join free now`,
+            : (session.ticket_coins ?? 0) > 0
+              ? `${session.title}. Join with a ${(session.ticket_coins ?? 0).toLocaleString()} coin ticket.`
+              : (session.price_ngn ?? 0) > 0
+                ? `${session.title}. Join for ₦${(session.price_ngn ?? 0).toLocaleString()}`
+                : `${session.title}. Join free now`,
         link: `/live/${sessionId}`,
       });
     }

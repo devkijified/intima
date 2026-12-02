@@ -5,8 +5,10 @@ import { useRouter } from 'next/navigation'
 import { LocalVideoTrack, LocalAudioTrack, createLocalAudioTrack } from 'livekit-client'
 import { createClient } from '@/lib/supabase/client'
 import { GiftMenuEditor } from '@/components/live/GiftMenuEditor'
+import { CoinPrice } from '@/components/live/CoinPrice'
+import { getSetting } from '@/lib/settings/platformSettings'
 import { setHandoffTracks } from '@/lib/live/mediaHandoff'
-import { Video, AlertCircle, Lock, Unlock, MicOff, Crown, CheckCircle, XCircle } from '@/lib/icons'
+import { Video, AlertCircle, Lock, Unlock, MicOff, Crown, CheckCircle, XCircle, Ticket } from '@/lib/icons'
 import { HelpTip } from '@/components/ui/Tooltip'
 
 type MediaDeviceKind = 'camera' | 'microphone'
@@ -88,7 +90,7 @@ function humanStartError(err: unknown): string {
 }
 
 type Phase = 'setup' | 'publishing'
-type AccessMode = 'public' | 'paid' | 'fans'
+type AccessMode = 'public' | 'ticket' | 'fans'
 
 interface PremiumCheck {
   key: string
@@ -101,7 +103,15 @@ interface PremiumCheck {
 export default function GoLivePage() {
   const [title, setTitle] = useState('')
   const [access, setAccess] = useState<AccessMode>('public')
-  const [price, setPrice] = useState('')
+  // Ticketed Room settings: the price is in coins, bounded by
+  // platform_settings (ticket_min_coins / ticket_max_coins, read
+  // below through the shared settings helper; the defaults match
+  // the server when the settings are absent).
+  const [ticketCoins, setTicketCoins] = useState('50')
+  const [ticketMin, setTicketMin] = useState(10)
+  const [ticketMax, setTicketMax] = useState(100000)
+  const [fansFree, setFansFree] = useState(true)
+  const [teaserUrl, setTeaserUrl] = useState('')
   const [premium, setPremium] = useState<{ eligible: boolean; checks: PremiumCheck[] } | null>(null)
   const [showPremiumChecks, setShowPremiumChecks] = useState(false)
   const [phase, setPhase] = useState<Phase>('setup')
@@ -150,6 +160,23 @@ export default function GoLivePage() {
         if (j && Array.isArray(j.checks)) setPremium(j)
       })
       .catch(() => {})
+  }, [])
+
+  // Ticket price bounds, so the input can say the allowed range
+  // and stop her outside it before the server has to.
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([
+      getSetting('ticket_min_coins', 10),
+      getSetting('ticket_max_coins', 100000),
+    ])
+      .then(([min, max]) => {
+        if (cancelled) return
+        if (typeof min === 'number') setTicketMin(min)
+        if (typeof max === 'number') setTicketMax(max)
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
   }, [])
 
   const choosePremium = async () => {
@@ -268,9 +295,10 @@ export default function GoLivePage() {
   const handleGoLive = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
-    // Validate the price before anything else starts.
-    if (access === 'paid' && Math.max(0, parseInt(price || '0', 10)) <= 0) {
-      setError('Set a join price, or choose Public or Premium')
+    // Validate the ticket price before anything else starts.
+    const ticket = access === 'ticket' ? Math.round(parseInt(ticketCoins || '0', 10)) || 0 : 0
+    if (access === 'ticket' && (ticket < ticketMin || ticket > ticketMax)) {
+      setError(`Ticket price must be between ${ticketMin.toLocaleString()} and ${ticketMax.toLocaleString()} coins.`)
       return
     }
     setPhase('publishing')
@@ -293,8 +321,7 @@ export default function GoLivePage() {
         .from('profiles').select('role, display_name').eq('id', user.id).maybeSingle()
       if (!['model', 'admin', 'super_admin'].includes(profile?.role ?? '')) throw new Error('Only companions can go live')
 
-      let priceNgn = access === 'paid' ? Math.max(0, parseInt(price || '0', 10)) : 0
-      if (access === 'paid' && priceNgn <= 0) throw new Error('Set a join price, or choose Public or Premium')
+      let priceNgn = 0
 
       // A scheduled session can be picked up with ?session=<id>: flip it
       // live through the go-live route (which sends the live_started
@@ -342,7 +369,9 @@ export default function GoLivePage() {
           body: JSON.stringify({
             title: title.trim() || 'Live now',
             accessMode: access,
-            priceNgn,
+            ticketCoins: ticket,
+            fansFree,
+            teaserUrl: teaserUrl.trim() || undefined,
           }),
         })
         if (!startRes.ok) {
@@ -373,6 +402,7 @@ export default function GoLivePage() {
               title: (profile?.display_name ?? 'A companion') + ' is live',
               body: access === 'fans'
                 ? 'Fans only: join her fan club to watch'
+                : access === 'ticket' ? 'Join with a ' + ticket.toLocaleString() + ' coin ticket'
                 : priceNgn > 0 ? 'Join for ₦' + priceNgn.toLocaleString() : 'Join free now',
               link: '/live/' + session.id,
             }),
@@ -438,17 +468,21 @@ export default function GoLivePage() {
     setSchedMsg('')
     setError(null)
     try {
-      const priceNgn = access === 'paid' ? Math.max(0, parseInt(price || '0', 10)) : 0
-      if (access === 'paid' && priceNgn <= 0) throw new Error('Set a join price, or choose Public or Premium')
+      const ticket = access === 'ticket' ? Math.round(parseInt(ticketCoins || '0', 10)) || 0 : 0
+      if (access === 'ticket' && (ticket < ticketMin || ticket > ticketMax)) {
+        throw new Error(`Ticket price must be between ${ticketMin.toLocaleString()} and ${ticketMax.toLocaleString()} coins.`)
+      }
       const res = await fetch('/api/live/schedule', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: title.trim() || 'Live',
           scheduledFor: new Date(schedWhen).toISOString(),
-          priceNgn,
-          isPublic: access !== 'paid',
+          isPublic: access === 'public',
           accessMode: access,
+          ticketCoins: ticket,
+          fansFree,
+          teaserUrl: teaserUrl.trim() || undefined,
         }),
       })
       const j = await res.json().catch(() => ({}))
@@ -530,18 +564,18 @@ export default function GoLivePage() {
               <div className="grid grid-cols-3 gap-2">
                 <button type="button" onClick={() => { setAccess('public'); setShowPremiumChecks(false) }}
                   className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'public' ? 'border-primary bg-primary/20 text-white' : 'border-white/10 text-white/60')}>
-                  <span className="flex items-center gap-1.5"><Unlock className="h-4 w-4" /> Public</span>
+                  <span className="flex items-center gap-1.5"><Unlock className="h-4 w-4" /> Open Live</span>
                   <span className="text-[11px] font-normal leading-tight text-white/40">Free for everyone</span>
                 </button>
-                <button type="button" onClick={() => { setAccess('paid'); setShowPremiumChecks(false) }}
-                  className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'paid' ? 'border-gold bg-gold/15 text-gold' : 'border-white/10 text-white/60')}>
-                  <span className="flex items-center gap-1.5"><Lock className="h-4 w-4" /> Paid</span>
-                  <span className="text-[11px] font-normal leading-tight text-white/40">Ticket price</span>
+                <button type="button" onClick={() => { setAccess('ticket'); setShowPremiumChecks(false) }}
+                  className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'ticket' ? 'border-gold bg-gold/15 text-gold' : 'border-white/10 text-white/60')}>
+                  <span className="flex items-center gap-1.5"><Ticket className="h-4 w-4" /> Ticketed Room</span>
+                  <span className="text-[11px] font-normal leading-tight text-white/40">One coin ticket</span>
                 </button>
                 <button type="button" onClick={choosePremium}
                   className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'fans' ? 'border-white/40 bg-white/10 text-white' : 'border-white/10 text-white/60')}>
                   <span className="flex items-center gap-1.5">
-                    <Crown className="h-4 w-4" /> Premium
+                    <Crown className="h-4 w-4" /> Fans Lounge
                     {premium && !premium.eligible && <Lock className="h-3 w-3 text-white/40" />}
                   </span>
                   <span className={'text-[11px] font-normal leading-tight ' + (access === 'fans' ? 'text-white/60' : 'text-white/40')}>Fans only</span>
@@ -556,7 +590,7 @@ export default function GoLivePage() {
                 <div className="mt-3 rounded-2xl border border-white/10 p-4">
                   <p className="flex items-center gap-2 text-sm font-semibold text-white">
                     <Crown className="h-4 w-4 text-gold" aria-hidden /> Premium is earned, not given
-                    <HelpTip text="Premium unlocks fans only streams. Each line below is a trust mark: a verified ID, enough completed connections, strong ratings, fast replies, few cancellations, and a fan club price set. When every line passes, Premium opens on its own." />
+                    <HelpTip text="The Fans Lounge unlocks fans only streams. Each line below is a standing mark: a verified ID, an account old enough, real hours streamed live, a clean record with no upheld reports, and a fan club price set. When every line passes, the Fans Lounge opens on its own." />
                   </p>
                   <p className="mt-0.5 text-sm text-white/60">
                     Fans only shows are a reward for a proven track record. Here is where you stand:
@@ -582,12 +616,41 @@ export default function GoLivePage() {
                 <p className="mt-3 text-sm text-white/45">Checking your Premium status...</p>
               )}
             </div>
-            {access === 'paid' && (
-              <div>
-                <label className="mb-1 block text-sm font-medium text-white">Join price (₦)</label>
-                <input type="number" min={100} step={100} value={price} onChange={(e) => setPrice(e.target.value)}
-                  placeholder="e.g. 2000" className="w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm" />
-                <p className="mt-1 text-sm text-white/45">Viewers pay once to join. Your fan club subscribers enter free.</p>
+            {access === 'ticket' && (
+              <div className="space-y-4">
+                <div>
+                  <label className="mb-1 flex items-center gap-1 text-sm font-medium text-white">
+                    Ticket price (coins)
+                    <HelpTip text="Each viewer pays this many coins once to enter this live. You receive half of every ticket; the rest is the platform share. The ticket covers this live only." />
+                  </label>
+                  <input type="number" min={ticketMin} max={ticketMax} step={10} value={ticketCoins} onChange={(e) => setTicketCoins(e.target.value)}
+                    placeholder="e.g. 50" className="w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm" />
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-sm text-white/45">
+                    <span>One ticket costs</span>
+                    <CoinPrice coins={Math.max(0, parseInt(ticketCoins || '0', 10)) || 0} className="text-sm font-semibold text-white" />
+                    <span>· between {ticketMin.toLocaleString()} and {ticketMax.toLocaleString()} coins</span>
+                  </p>
+                </div>
+                <div>
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <span className="text-sm font-medium text-white">Fan club members enter free</span>
+                    <button type="button" role="switch" aria-checked={fansFree} onClick={() => setFansFree((v) => !v)}
+                      className={'relative h-7 w-12 shrink-0 rounded-full transition-colors ' + (fansFree ? 'bg-primary' : 'bg-white/15')}>
+                      <span className={'absolute top-0.5 h-6 w-6 rounded-full bg-white transition-all ' + (fansFree ? 'left-[22px]' : 'left-0.5')} />
+                    </button>
+                  </label>
+                  <p className="mt-1 text-sm text-white/45">
+                    {fansFree
+                      ? 'Your fan club members walk in without a ticket. Their subscription already covers them.'
+                      : 'Fan club members buy a ticket like everyone else.'}
+                  </p>
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-white">Teaser poster link (optional)</label>
+                  <input type="url" value={teaserUrl} onChange={(e) => setTeaserUrl(e.target.value)}
+                    placeholder="https://..." className="w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm" />
+                  <p className="mt-1 text-sm text-white/45">Shown blurred behind the ticket gate, so viewers see a hint of the room before they buy.</p>
+                </div>
               </div>
             )}
             {error && (
@@ -607,7 +670,7 @@ export default function GoLivePage() {
                 <HelpTip text="Announce the stream now and it appears under Upcoming on the live page. When the time comes, open this console and go live as usual. Your followers get a notification the moment you start." />
               </label>
               <p className="mt-0.5 text-sm text-white/45">
-                Same title, access, and price as above, but announced in Upcoming instead of starting now.
+                Same title, access, and ticket as above, but announced in Upcoming instead of starting now.
               </p>
               <input type="datetime-local" value={schedWhen} onChange={(e) => setSchedWhen(e.target.value)}
                 className="mt-2 w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white outline-none [color-scheme:dark] focus:border-primary" />

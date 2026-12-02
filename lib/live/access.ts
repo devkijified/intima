@@ -10,12 +10,56 @@ import { serviceDb } from '@/lib/supabase/service';
 
 export type ServiceClient = ReturnType<typeof serviceDb>;
 
+/** Ticket price bounds in coins, tunable from platform_settings. */
+export const TICKET_MIN_COINS_DEFAULT = 10;
+export const TICKET_MAX_COINS_DEFAULT = 100000;
+
+/**
+ * Read the ticket price bounds from platform_settings (the value
+ * column is JSON, so a stored number arrives as a number). Absent
+ * or unreadable rows fall back to the defaults, the same pattern
+ * the money functions use for their settings.
+ */
+export async function readTicketBounds(
+  service: ServiceClient
+): Promise<{ min: number; max: number }> {
+  let min = TICKET_MIN_COINS_DEFAULT;
+  let max = TICKET_MAX_COINS_DEFAULT;
+  try {
+    const { data } = await service
+      .from('platform_settings')
+      .select('key, value')
+      .in('key', ['ticket_min_coins', 'ticket_max_coins']);
+    for (const row of data ?? []) {
+      const n = Number((row as { value: unknown }).value);
+      if (!Number.isFinite(n)) continue;
+      if ((row as { key: string }).key === 'ticket_min_coins') min = Math.max(1, Math.floor(n));
+      if ((row as { key: string }).key === 'ticket_max_coins') max = Math.max(min, Math.floor(n));
+    }
+  } catch (e) {
+    console.error('[live/access] ticket bounds read failed, using defaults', e);
+  }
+  return { min, max };
+}
+
+/**
+ * A teaser is a poster URL the host provides: only http(s) links
+ * are stored, anything else becomes no teaser.
+ */
+export function cleanTeaserUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const url = raw.trim().slice(0, 500);
+  return /^https?:\/\//i.test(url) ? url : null;
+}
+
 export interface LiveGateSession {
   id: string;
   provider_id: string;
   status: string;
   is_public: boolean | null;
   price_ngn: number | null;
+  ticket_coins: number | null;
+  fans_free: boolean | null;
   access_mode: string | null;
   livekit_room: string | null;
 }
@@ -60,10 +104,12 @@ export async function hasEffectiveSubscription(
  * Resolve what the caller is to this room and whether they may be
  * in it at all. Mirrors the token route: the host is always in; a
  * fans (Premium) room admits only the host, an accepted co-host,
- * an appointed moderator, or an effective subscriber; a paid room
- * (price set, not public) admits an active connection, an
- * effective subscriber, or a ticket holder; a public room admits
- * anyone signed in.
+ * an appointed moderator, or an effective subscriber; a ticketed
+ * room (ticket_coins set) admits a ticket holder, an accepted
+ * co-host, an appointed moderator, or an effective subscriber
+ * when the host set fans_free; anything else is an open room,
+ * including a legacy session priced in naira with no ticket price
+ * (the old connection gate is retired from live).
  */
 export async function resolveLiveAccess(
   service: ServiceClient,
@@ -125,12 +171,12 @@ export async function resolveLiveAccess(
   if (session.access_mode === 'fans') {
     access.allowed =
       access.isCohost || access.isModerator || access.isSubscriber;
-  } else if (
-    !session.is_public &&
-    (session.price_ngn ?? 0) > 0
-  ) {
+  } else if ((session.ticket_coins ?? 0) > 0) {
     access.allowed =
-      access.hasConnection || access.isSubscriber || access.hasTicket;
+      access.isCohost ||
+      access.isModerator ||
+      access.hasTicket ||
+      (session.fans_free !== false && access.isSubscriber);
   } else {
     access.allowed = true;
   }
