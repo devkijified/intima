@@ -1,5 +1,16 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  experimental: {
+    // ffmpeg-static ships a 77 MB binary the highlight route
+    // (app/api/live/highlight) runs to cut clips. Kept external
+    // so webpack never tries to bundle it, and the tracing
+    // include makes sure the binary itself lands in that one
+    // route's serverless output.
+    serverComponentsExternalPackages: ['ffmpeg-static'],
+    outputFileTracingIncludes: {
+      '/api/live/highlight': ['./node_modules/ffmpeg-static/ffmpeg'],
+    },
+  },
   images: {
     domains: ['zkvxecqvopalhpgiygbu.supabase.co'],
   },

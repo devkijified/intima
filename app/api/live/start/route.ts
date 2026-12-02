@@ -9,7 +9,7 @@ import {
   readGuestPolicyDefault,
   readReplayDefault,
 } from '@/lib/live/hostSettings';
-import { startReplayEgress } from '@/lib/live/egress';
+import { startReplayEgress, startSafetyRecording } from '@/lib/live/egress';
 import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -216,6 +216,22 @@ export async function POST(req: NextRequest) {
       });
     } catch (egressError) {
       console.error('[live/start] replay egress failed', egressError);
+    }
+
+    // Safety recording (migration 105): public and ticketed
+    // lives record an admin-only copy, in its own try/catch
+    // apart from the replay call, so a safety failure can
+    // never touch a live either.
+    try {
+      await startSafetyRecording(service, {
+        id: session.id,
+        provider_id: user.id,
+        livekit_room: roomName,
+        access_mode: dbMode,
+        ticket_coins: ticket,
+      });
+    } catch (safetyError) {
+      console.error('[live/start] safety recording failed', safetyError);
     }
 
     return NextResponse.json({

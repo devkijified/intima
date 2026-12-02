@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { WebhookReceiver } from 'livekit-server-sdk';
 import { serviceDb } from '@/lib/supabase/service';
 import { awardFanPoints } from '@/lib/live/access';
-import { finalizeReplay, type ReplayRow } from '@/lib/live/egress';
+import {
+  finalizeReplay,
+  finalizeSafetyRecording,
+  type ReplayRow,
+  type SafetyRecordingRow,
+} from '@/lib/live/egress';
 
 type ServiceClient = ReturnType<typeof serviceDb>;
 
@@ -109,6 +114,24 @@ export async function POST(req: NextRequest) {
         await finalizeReplay(
           service,
           replay as unknown as ReplayRow,
+          event.egressInfo
+        );
+      }
+      // Safety recordings (migration 105) settle on the same
+      // event: a safety row either names this egress itself or
+      // shares the replay's egress and file, so both tables are
+      // checked before the event is acknowledged.
+      const { data: safety } = await service
+        .from('live_safety_recordings')
+        .select(
+          'id, session_id, host_id, egress_id, storage_path, status, shared_with_replay, created_at, expires_at'
+        )
+        .eq('egress_id', event.egressInfo.egressId)
+        .maybeSingle();
+      if (safety) {
+        await finalizeSafetyRecording(
+          service,
+          safety as unknown as SafetyRecordingRow,
           event.egressInfo
         );
       }

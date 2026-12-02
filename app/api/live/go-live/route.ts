@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyLiveStarted } from '@/lib/live/fanout';
-import { startReplayEgress } from '@/lib/live/egress';
+import { startReplayEgress, startSafetyRecording } from '@/lib/live/egress';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -101,6 +101,16 @@ export async function POST(req: NextRequest) {
       await startReplayEgress(service, session);
     } catch (egressError) {
       console.error('[live/go-live] replay egress failed', egressError);
+    }
+
+    // Safety recording (migration 105): public and ticketed
+    // lives record an admin-only copy, in its own try/catch
+    // apart from the replay call, so a safety failure can
+    // never touch a live either.
+    try {
+      await startSafetyRecording(service, session);
+    } catch (safetyError) {
+      console.error('[live/go-live] safety recording failed', safetyError);
     }
 
     return NextResponse.json({ ok: true, notified });

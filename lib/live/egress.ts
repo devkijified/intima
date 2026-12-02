@@ -32,14 +32,25 @@ import { livekitHttpUrl, roomNameFor } from '@/lib/live/server';
  * from the public live start paths, never from the private
  * show flow.
  *
+ * The same file carries the safety recording (migration 105):
+ * public and ticketed lives also record into the private
+ * 'live-safety' bucket for admin-only review, kept 14 days,
+ * sharing the opt-in replay's file when one exists instead of
+ * recording the room twice. Fans Lounge rooms never get a
+ * safety copy.
+ *
  * Server-only: it carries the LiveKit API secret and the
  * storage keys. Never import from client code.
  */
 
 export const REPLAY_BUCKET = 'live-replays';
+export const SAFETY_BUCKET = 'live-safety';
 export const REPLAY_S3_ENDPOINT =
   'https://zkvxecqvopalhpgiygbu.storage.supabase.co/storage/v1/s3';
 export const REPLAY_S3_REGION = 'eu-west-1';
+
+/** Safety recordings are kept 14 days from the live (migration 105). */
+export const SAFETY_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
 const SETTING_ACCESS_KEY = 'replay_s3_access_key_id';
 const SETTING_SECRET_KEY = 'replay_s3_secret_access_key';
@@ -72,6 +83,31 @@ export interface ReplaySession {
   livekit_room?: string | null;
   replay_mode?: string | null;
   replay_coins?: number | null;
+}
+
+/**
+ * The session shape the safety recording judges: which access
+ * the room runs under decides whether a safety copy is made at
+ * all (see safetyApplies).
+ */
+export interface SafetySession {
+  id: string;
+  provider_id: string;
+  livekit_room?: string | null;
+  access_mode?: string | null;
+  ticket_coins?: number | null;
+}
+
+export interface SafetyRecordingRow {
+  id: string;
+  session_id: string;
+  host_id: string;
+  egress_id: string | null;
+  storage_path: string | null;
+  status: 'recording' | 'ready' | 'failed';
+  shared_with_replay: boolean;
+  created_at: string;
+  expires_at: string;
 }
 
 let egress: EgressClient | null = null;
@@ -170,24 +206,7 @@ export async function startReplayEgress(
   }
 
   const filepath = `replays/${session.id}.mp4`;
-  const keyMaterial = config.secretAccessKey;
-  const upload = new S3Upload({
-    accessKey: config.accessKeyId,
-    region: config.region,
-    endpoint: config.endpoint,
-    bucket: config.bucket,
-    forcePathStyle: true,
-  });
-  upload.secret = keyMaterial;
-  const info = await egressClient().startRoomCompositeEgress(
-    roomNameFor(session),
-    new EncodedFileOutput({
-      fileType: EncodedFileType.MP4,
-      filepath,
-      output: { case: 's3', value: upload },
-    }),
-    { layout: 'speaker' }
-  );
+  const info = await startRoomRecording(session, config, filepath);
 
   const { error } = await svc.from('live_replays').upsert(
     {
@@ -202,6 +221,67 @@ export async function startReplayEgress(
     { onConflict: 'session_id' }
   );
   if (error) throw error;
+}
+
+/**
+ * One room composite egress to the given bucket and path,
+ * shared by the replay recording and the safety recording.
+ * The storage config carries the replay bucket as its default;
+ * the bucket argument is what actually lands on the upload.
+ */
+async function startRoomRecording(
+  session: { id: string; livekit_room?: string | null },
+  config: ReplayStorageConfig,
+  filepath: string,
+  bucket: string = config.bucket
+): Promise<EgressInfo> {
+  const keyMaterial = config.secretAccessKey;
+  const upload = new S3Upload({
+    accessKey: config.accessKeyId,
+    region: config.region,
+    endpoint: config.endpoint,
+    bucket,
+    forcePathStyle: true,
+  });
+  upload.secret = keyMaterial;
+  return egressClient().startRoomCompositeEgress(
+    roomNameFor(session),
+    new EncodedFileOutput({
+      fileType: EncodedFileType.MP4,
+      filepath,
+      output: { case: 's3', value: upload },
+    }),
+    { layout: 'speaker' }
+  );
+}
+
+/**
+ * Where an egress stands, in the words the recording tables
+ * use: 'ready' once LiveKit completed it, 'failed' for the
+ * failed family, 'running' while it is still going (or when
+ * LiveKit has no record of it yet).
+ */
+async function egressOutcome(
+  egressId: string,
+  knownInfo?: EgressInfo
+): Promise<{ outcome: 'ready' | 'failed' | 'running'; info: EgressInfo | null }> {
+  let info = knownInfo;
+  if (!info) {
+    const listed = await egressClient().listEgress({ egressId });
+    info = listed[0];
+  }
+  if (!info) return { outcome: 'running', info: null };
+  if (info.status === EgressStatus.EGRESS_COMPLETE) {
+    return { outcome: 'ready', info };
+  }
+  if (
+    info.status === EgressStatus.EGRESS_FAILED ||
+    info.status === EgressStatus.EGRESS_ABORTED ||
+    info.status === EgressStatus.EGRESS_LIMIT_REACHED
+  ) {
+    return { outcome: 'failed', info };
+  }
+  return { outcome: 'running', info };
 }
 
 /** Duration from a finished egress: the file's own seconds, else the wall clock span. */
@@ -234,16 +314,8 @@ export async function finalizeReplay(
   if (replay.status !== 'recording') return replay;
   if (!replay.egress_id) return replay;
 
-  let info = knownInfo;
-  if (!info) {
-    const listed = await egressClient().listEgress({
-      egressId: replay.egress_id,
-    });
-    info = listed[0];
-  }
-  if (!info) return replay;
-
-  if (info.status === EgressStatus.EGRESS_COMPLETE) {
+  const { outcome, info } = await egressOutcome(replay.egress_id, knownInfo);
+  if (outcome === 'ready' && info) {
     const patch = {
       status: 'ready' as const,
       duration_seconds: egressDurationSeconds(info),
@@ -256,11 +328,7 @@ export async function finalizeReplay(
     if (error) throw error;
     return { ...replay, ...patch };
   }
-  if (
-    info.status === EgressStatus.EGRESS_FAILED ||
-    info.status === EgressStatus.EGRESS_ABORTED ||
-    info.status === EgressStatus.EGRESS_LIMIT_REACHED
-  ) {
+  if (outcome === 'failed') {
     const { error } = await svc
       .from('live_replays')
       .update({ status: 'failed' })
@@ -269,4 +337,127 @@ export async function finalizeReplay(
     return { ...replay, status: 'failed' };
   }
   return replay;
+}
+
+/**
+ * Safety recordings (migration 105): public and ticketed lives
+ * are recorded for safety whether or not the Companion opted
+ * into replays. Fans Lounge rooms are excluded here, and
+ * private shows never reach the start paths that call this.
+ */
+export function safetyApplies(session: SafetySession): boolean {
+  if (session.access_mode === 'public') return true;
+  return (session.ticket_coins ?? 0) > 0;
+}
+
+/**
+ * Open the safety recording for a live that just started.
+ * Quiet like the replay path: a room that does not qualify, or
+ * a deployment without storage keys, logs one line and
+ * returns, and the live runs exactly as before. Callers wrap
+ * this in its own try/catch, apart from the replay call.
+ *
+ * Dedupe: when the host opted into replays, her replay egress
+ * already records this room, so the safety row shares that
+ * file (shared_with_replay, the replay's own storage_path in
+ * the live-replays bucket) and no second egress runs. The
+ * retention sweep reads that flag and never deletes a shared
+ * file. Without a replay row, a second egress writes
+ * safety/<sessionId>.mp4 into the live-safety bucket.
+ */
+export async function startSafetyRecording(
+  svc: SupabaseClient,
+  session: SafetySession
+): Promise<void> {
+  if (!safetyApplies(session)) {
+    console.log('[safety] recording skipped: room is not public or ticketed');
+    return;
+  }
+  const config = await readReplayStorageConfig(svc);
+  if (!config) {
+    console.log('[safety] recording skipped: storage keys not configured');
+    return;
+  }
+
+  const expiresAt = new Date(Date.now() + SAFETY_RETENTION_MS).toISOString();
+
+  const { data: replay } = await svc
+    .from('live_replays')
+    .select('egress_id, storage_path, status')
+    .eq('session_id', session.id)
+    .maybeSingle();
+  const replayRow = replay as {
+    egress_id: string | null;
+    storage_path: string | null;
+    status: 'recording' | 'ready' | 'failed';
+  } | null;
+
+  if (replayRow && replayRow.storage_path) {
+    const { error } = await svc.from('live_safety_recordings').upsert(
+      {
+        session_id: session.id,
+        host_id: session.provider_id,
+        egress_id: replayRow.egress_id,
+        storage_path: replayRow.storage_path,
+        status: replayRow.status,
+        shared_with_replay: true,
+        expires_at: expiresAt,
+      },
+      { onConflict: 'session_id' }
+    );
+    if (error) throw error;
+    return;
+  }
+
+  const filepath = `safety/${session.id}.mp4`;
+  const info = await startRoomRecording(session, config, filepath, SAFETY_BUCKET);
+
+  const { error } = await svc.from('live_safety_recordings').upsert(
+    {
+      session_id: session.id,
+      host_id: session.provider_id,
+      egress_id: info.egressId,
+      storage_path: filepath,
+      status: 'recording',
+      shared_with_replay: false,
+      expires_at: expiresAt,
+    },
+    { onConflict: 'session_id' }
+  );
+  if (error) throw error;
+}
+
+/**
+ * Settle a safety recording row against LiveKit's account of
+ * its egress, the same shape as finalizeReplay minus the
+ * replay-only fields (the safety table carries no duration or
+ * ready stamp). A still running egress leaves the row
+ * untouched. Returns the freshest row known.
+ */
+export async function finalizeSafetyRecording(
+  svc: SupabaseClient,
+  row: SafetyRecordingRow,
+  knownInfo?: EgressInfo
+): Promise<SafetyRecordingRow> {
+  if (row.status !== 'recording') return row;
+  if (!row.egress_id) return row;
+
+  const { outcome } = await egressOutcome(row.egress_id, knownInfo);
+  if (outcome === 'ready') {
+    const { error } = await svc
+      .from('live_safety_recordings')
+      .update({ status: 'ready' })
+      .eq('id', row.id);
+    if (error) throw error;
+    return { ...row, status: 'ready' };
+  }
+  if (outcome === 'failed') {
+    const { error } = await svc
+      .from('live_safety_recordings')
+      .update({ status: 'failed' })
+      .eq('id', row.id);
+    if (error) throw error;
+    return { ...row, status: 'failed' };
+  }
+  return row;
 }

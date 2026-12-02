@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Loader2, ShieldCheck, RefreshCw, CheckCircle2, XCircle } from '@/lib/icons'
+import { Loader2, ShieldCheck, RefreshCw, CheckCircle2, XCircle, Play, X } from '@/lib/icons'
 
 interface Flag {
   id: string
@@ -19,6 +19,16 @@ interface RecheckDue {
   username: string | null
   identity_recheck_due_at: string
   identity_recheck_reason: string | null
+}
+
+interface SafetyRecording {
+  id: string
+  hostName: string
+  sessionTitle: string | null
+  status: string
+  sharedWithReplay: boolean
+  createdAt: string
+  expiresAt: string
 }
 
 const FLAG_LABELS: Record<string, string> = {
@@ -47,6 +57,9 @@ function companionName(p: { display_name: string | null; username: string | null
 export default function AdminSafetyPage() {
   const [flags, setFlags] = useState<Flag[]>([])
   const [recheckDue, setRecheckDue] = useState<RecheckDue[]>([])
+  const [recordings, setRecordings] = useState<SafetyRecording[]>([])
+  const [watching, setWatching] = useState<{ url: string; title: string } | null>(null)
+  const [watchBusy, setWatchBusy] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [acting, setActing] = useState<string | null>(null)
   const [rescanning, setRescanning] = useState(false)
@@ -57,7 +70,27 @@ export default function AdminSafetyPage() {
     const data = await res.json().catch(() => ({}))
     setFlags(data.flags ?? [])
     setRecheckDue(data.recheckDue ?? [])
+    const recRes = await fetch('/api/admin/safety-recordings')
+    const recData = await recRes.json().catch(() => ({}))
+    setRecordings(recData.recordings ?? [])
     setLoading(false)
+  }
+
+  const watch = async (rec: SafetyRecording) => {
+    setWatchBusy(rec.id)
+    const res = await fetch('/api/admin/safety-recordings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: rec.id, action: 'play' }),
+    })
+    const data = await res.json().catch(() => ({}))
+    setWatchBusy(null)
+    if (res.ok && data.url) {
+      setWatching({
+        url: data.url,
+        title: `${rec.hostName}${rec.sessionTitle ? ` · ${rec.sessionTitle}` : ''}`,
+      })
+    }
   }
 
   useEffect(() => { void load() }, [])
@@ -190,6 +223,83 @@ export default function AdminSafetyPage() {
                   day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
                 })}
               </p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <h2 className="mt-10 text-sm font-bold uppercase tracking-widest text-gray-400">
+        Safety recordings
+      </h2>
+      <p className="mt-2 max-w-xl text-sm text-gray-500">
+        Public and ticketed lives are recorded for safety and kept for 14 days. Only admins can
+        watch these.
+      </p>
+      {watching && (
+        <div className="mt-4 rounded-2xl border bg-white p-5">
+          <div className="flex items-start justify-between gap-4">
+            <p className="font-semibold text-gray-900">{watching.title}</p>
+            <button
+              onClick={() => setWatching(null)}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border px-4 py-2 text-sm font-medium text-gray-600"
+            >
+              <X aria-hidden className="h-4 w-4" /> Stop watching
+            </button>
+          </div>
+          <div className="relative mt-3 aspect-video overflow-hidden rounded-2xl bg-black">
+            <video
+              src={watching.url}
+              controls
+              autoPlay
+              playsInline
+              className="h-full w-full"
+            />
+          </div>
+        </div>
+      )}
+      {loading ? (
+        <p className="mt-4 text-gray-500">
+          <Loader2 aria-hidden className="inline h-4 w-4 animate-spin" /> Loading…
+        </p>
+      ) : recordings.length === 0 ? (
+        <p className="mt-4 text-sm text-gray-500">
+          No safety recordings yet. They appear here once a public or ticketed live has been
+          recorded.
+        </p>
+      ) : (
+        <div className="mt-4 space-y-3">
+          {recordings.map((r) => (
+            <div key={r.id} className="rounded-2xl border bg-white p-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="font-semibold text-gray-900">{r.hostName}</p>
+                  <p className="mt-0.5 text-sm text-gray-500">
+                    {r.sessionTitle || 'Untitled live'}
+                    {r.sharedWithReplay ? ' · shares the replay recording' : ''}
+                  </p>
+                  <p className="mt-1.5 text-xs text-gray-400">
+                    Recorded {new Date(r.createdAt).toLocaleString()} · kept until{' '}
+                    {new Date(r.expiresAt).toLocaleString([], {
+                      day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+                    })}{' '}
+                    · {r.status}
+                  </p>
+                </div>
+                {r.status === 'ready' && (
+                  <button
+                    onClick={() => void watch(r)}
+                    disabled={watchBusy === r.id}
+                    className="flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#AC244D] px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+                  >
+                    {watchBusy === r.id ? (
+                      <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Play aria-hidden className="h-4 w-4" />
+                    )}
+                    Watch
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>

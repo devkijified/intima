@@ -640,6 +640,9 @@ export default function GoLivePage() {
               <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
               {phase === 'publishing' ? 'Going live...' : 'Go live now'}
             </button>
+            <p className="text-center text-sm text-white/45">
+              Public and ticketed lives are recorded for safety and kept for 14 days.
+            </p>
             <div className="rounded-2xl border border-white/10 p-4">
               <label className="flex items-center gap-1 text-sm font-medium text-white">
                 Schedule for later

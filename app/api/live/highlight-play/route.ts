@@ -7,15 +7,21 @@ import { REPLAY_BUCKET } from '@/lib/live/egress';
  * The playback door for a highlight story. The story viewer
  * loads the story's media_url like any story media; that URL
  * is this route, which answers with a 302 to a fresh ten
- * minute signed URL for the replay file, with the media
- * fragment for the cut appended (#t=<start>,<end>), so the
- * player opens on the moment and stops at its end.
+ * minute signed URL for the highlight CLIP: its own short
+ * file, cut at creation time by /api/live/highlight. A
+ * highlight link can only ever play the clip; the replay it
+ * was cut from is never signed here.
  *
- * Only the story id is taken from the caller. The replay id
- * and the segment are read back from the story's own stored
- * media_url, which only the highlight creation route writes,
- * and the replay must belong to the story's owner: a hand
- * edited link cannot point a story at someone else's replay.
+ * Only the story id is taken from the caller. The clip path
+ * is read back from the story's own stored media_url, which
+ * only the highlight creation route writes, and the path must
+ * sit under highlights/ in the replay bucket: a hand edited
+ * link cannot point a story at the full replay file.
+ *
+ * Highlights posted before the cut change carried the old
+ * r/s/e segment parameters and played through a media
+ * fragment; those answer 410 now rather than fall back to
+ * the full file.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -43,35 +49,25 @@ export async function GET(req: NextRequest) {
     }
 
     const stored = new URL(storyRow.media_url, 'https://intima.local');
-    const replayId = stored.searchParams.get('r');
-    const start = Math.max(0, Math.floor(Number(stored.searchParams.get('s')) || 0));
-    const end = Math.floor(Number(stored.searchParams.get('e')) || 0);
-    if (!replayId || end <= start) {
+    const clipPath = stored.searchParams.get('clip');
+    if (!clipPath) {
+      if (stored.searchParams.get('r')) {
+        // The old fragment format: retired on purpose, never
+        // a fallback to the full replay.
+        return NextResponse.json(
+          { error: 'This highlight can no longer be played.' },
+          { status: 410 }
+        );
+      }
       return NextResponse.json({ error: 'Story not found' }, { status: 404 });
     }
-
-    const { data: replay } = await svc
-      .from('live_replays')
-      .select('id, host_id, status, storage_path')
-      .eq('id', replayId)
-      .maybeSingle();
-    const replayRow = replay as {
-      host_id: string;
-      status: string;
-      storage_path: string | null;
-    } | null;
-    if (
-      !replayRow ||
-      replayRow.host_id !== storyRow.provider_id ||
-      replayRow.status !== 'ready' ||
-      !replayRow.storage_path
-    ) {
+    if (!clipPath.startsWith('highlights/') || clipPath.includes('..')) {
       return NextResponse.json({ error: 'Story not found' }, { status: 404 });
     }
 
     const { data: signed, error } = await svc.storage
       .from(REPLAY_BUCKET)
-      .createSignedUrl(replayRow.storage_path, 600);
+      .createSignedUrl(clipPath, 600);
     if (error || !signed?.signedUrl) {
       console.error('[live/highlight-play] signed url failed', error);
       return NextResponse.json(
@@ -80,7 +76,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    return NextResponse.redirect(`${signed.signedUrl}#t=${start},${end}`, 302);
+    return NextResponse.redirect(signed.signedUrl, 302);
   } catch (e) {
     console.error('[live/highlight-play]', e);
     return NextResponse.json(

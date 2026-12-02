@@ -65,6 +65,7 @@ export function HighlightStudio({
       <p className="mt-1.5 text-sm leading-relaxed text-white/65">
         Cut a short moment from this replay and post it to your story. It
         plays inside your story for the next 24 hours, like any story.
+        The clip is cut as its own short video.
         This replay runs {formatCompactCount(durationSeconds)} seconds.
       </p>
       {posted ? (
