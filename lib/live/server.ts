@@ -1,4 +1,9 @@
-import { DataPacket_Kind, RoomServiceClient } from 'livekit-server-sdk';
+import {
+  DataPacket_Kind,
+  RoomServiceClient,
+  type ParticipantInfo,
+  type ParticipantPermission,
+} from 'livekit-server-sdk';
 
 /**
  * Server-side LiveKit room control: the one place API routes and
@@ -69,4 +74,36 @@ export async function removeFromRoom(
 /** Delete the room itself, disconnecting everyone still inside. */
 export async function deleteRoom(roomName: string): Promise<void> {
   await roomService().deleteRoom(roomName);
+}
+
+/**
+ * Replace a connected participant's permissions in place (Phase 3
+ * guests). This is how a guest starts and stops publishing on the
+ * connection she is already watching through: no token re-mint, no
+ * reconnect. LiveKit applies permission updates atomically, so
+ * callers pass the FULL desired permission set every time.
+ */
+export async function updateParticipantPermission(
+  roomName: string,
+  identity: string,
+  permission: Partial<ParticipantPermission>
+): Promise<void> {
+  await roomService().updateParticipant(roomName, identity, { permission });
+}
+
+/** Everyone currently connected to the room, with their tracks. */
+export async function listRoomParticipants(
+  roomName: string
+): Promise<ParticipantInfo[]> {
+  return roomService().listParticipants(roomName);
+}
+
+/** Mute or unmute one already-published track (a guest's microphone). */
+export async function muteParticipantTrack(
+  roomName: string,
+  identity: string,
+  trackSid: string,
+  muted: boolean
+): Promise<void> {
+  await roomService().mutePublishedTrack(roomName, identity, trackSid, muted);
 }

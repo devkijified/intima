@@ -53,6 +53,39 @@ export async function readTicketBounds(
   return { min, max };
 }
 
+export const GUEST_AUDIO_MAX_DEFAULT = 9;
+export const GUEST_VIDEO_MAX_DEFAULT = 3;
+
+/**
+ * How many guests of each kind a stage holds at once, from
+ * platform_settings (guest_audio_max, guest_video_max) with the
+ * code defaults above. The guests route counts accepted requests
+ * of the kind against these.
+ */
+export async function readGuestLimits(
+  service: ServiceClient
+): Promise<{ audioMax: number; videoMax: number }> {
+  let audioMax = GUEST_AUDIO_MAX_DEFAULT;
+  let videoMax = GUEST_VIDEO_MAX_DEFAULT;
+  try {
+    const { data } = await service
+      .from('platform_settings')
+      .select('key, value')
+      .in('key', ['guest_audio_max', 'guest_video_max']);
+    for (const row of data ?? []) {
+      const n = Number((row as { value: unknown }).value);
+      if (!Number.isFinite(n)) continue;
+      if ((row as { key: string }).key === 'guest_audio_max')
+        audioMax = Math.max(0, Math.floor(n));
+      if ((row as { key: string }).key === 'guest_video_max')
+        videoMax = Math.max(0, Math.floor(n));
+    }
+  } catch (e) {
+    console.error('[live/access] guest limits read failed, using defaults', e);
+  }
+  return { audioMax, videoMax };
+}
+
 /**
  * A teaser is a poster URL the host provides: only http(s) links
  * are stored, anything else becomes no teaser.

@@ -7,7 +7,12 @@ import { CompanionSheet } from '@/components/live/room/CompanionSheet'
 import { AudienceSheet, type AudienceTab } from '@/components/live/room/AudienceSheet'
 import { ChatFeed, ChatFeedRow } from '@/components/live/room/ChatFeed'
 import { BottomBar } from '@/components/live/room/BottomBar'
-import { StageVideo } from '@/components/live/room/StageVideo'
+import {
+  StageVideo,
+  type StageAudioGuest,
+  type StageCell,
+  type StageLayoutMode,
+} from '@/components/live/room/StageVideo'
 import { useFollow } from '@/components/live/room/useFollow'
 import { EndedScreen } from '@/components/live/room/EndedScreen'
 import { TicketGate } from '@/components/live/room/TicketGate'
@@ -46,7 +51,7 @@ import {
 import { useLowBatteryWarning, useScreenAwake } from '@/components/live/room/useHostPresentation'
 import { takeHandoffTracks } from '@/lib/live/mediaHandoff'
 import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Radio, Send, Settings, ShareForward, X,
-  PictureInPicture2, Smartphone, Smile, MicOff, Video, Volume2 } from '@/lib/icons'
+  PictureInPicture2, Smartphone, Smile, Mic, MicOff, Video, Volume2 } from '@/lib/icons'
 import EmojiPicker from '@/components/chat/EmojiPicker'
 import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
 
@@ -91,6 +96,36 @@ const CHAT_MODES: { value: ChatMode; label: string; help: string }[] = [
     help: 'Comments are closed. Only you and your moderators can write.',
   },
 ]
+
+// Guest policy (live_sessions.guest_policy, migration 095): which
+// guests this room takes. Voice guests are viewers the host accepts
+// onto the stage by microphone; camera guests are verified
+// Companions only. The guests route enforces the same ladder.
+type GuestPolicy = 'off' | 'audio' | 'video'
+const GUEST_POLICY_OPTIONS: { value: GuestPolicy; label: string; help: string }[] = [
+  { value: 'off', label: 'Off', help: 'Nobody can ask to join your stage.' },
+  {
+    value: 'audio',
+    label: 'Audio',
+    help: 'Viewers can ask to join with their voice. You approve each one.',
+  },
+  {
+    value: 'video',
+    label: 'Video',
+    help: 'Viewers can ask with voice, and verified Companions can ask to join on camera. You approve each one.',
+  },
+]
+
+/** One guest request row, as the guests route shapes it. */
+interface GuestEntry {
+  id: string
+  userId: string
+  kind: string
+  source: string
+  status: string
+  name: string
+  avatar: string | null
+}
 
 interface Stream {
   id: string
@@ -472,7 +507,50 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [cohostInvite, setCohostInvite] = useState<'invited' | 'accepted' | null>(null)
   const [cohostBusy, setCohostBusy] = useState(false)
   const tilesRef = useRef<HTMLDivElement>(null)
-  const tileElsRef = useRef(new Map<string, HTMLVideoElement>())
+
+  // Guests (Phase 3 wave 2): the room's guest policy, my own
+  // request standing, the host-side request and stage lists, and
+  // my live state while I am on stage as a guest. Guests publish
+  // through a permission grant on this same connection, so the
+  // guest tracks are plain local tracks held in refs.
+  const [guestPolicy, setGuestPolicy] = useState<GuestPolicy>('off')
+  const [myGuestRequest, setMyGuestRequest] = useState<GuestEntry | null>(null)
+  const [inviteViaGuests, setInviteViaGuests] = useState(false)
+  const [guestSheetOpen, setGuestSheetOpen] = useState(false)
+  const [guestBusy, setGuestBusy] = useState(false)
+  const [guestPending, setGuestPending] = useState<GuestEntry[]>([])
+  const [guestAccepted, setGuestAccepted] = useState<GuestEntry[]>([])
+  const [mutedGuestIds, setMutedGuestIds] = useState<Set<string>>(new Set())
+  const [myCanVideo, setMyCanVideo] = useState(false)
+  const [amGuest, setAmGuest] = useState(false)
+  const [guestMicMuted, setGuestMicMuted] = useState(false)
+  const guestMicRef = useRef<LocalAudioTrack | null>(null)
+  const guestCamRef = useRef<LocalVideoTrack | null>(null)
+  const restoredGuestRef = useRef(false)
+  const loadGuestsRef = useRef<() => void>(() => {})
+  const guestGrantRef = useRef<(room: Room) => void>(() => {})
+  const guestPacketRef = useRef<(p: {
+    type?: string
+    userId?: string
+    policy?: string
+    request?: GuestEntry | null
+    muted?: boolean
+  }) => void>(() => {})
+
+  // Stage layout (Phase 3 wave 2): who is publishing video (the
+  // host first), who is an audio-only guest, who is speaking, and
+  // whose microphone is muted. StageVideo turns the video count
+  // into the full, solo, split or grid layout; the page attaches
+  // each cell's camera track through onCellVideo.
+  const [stageCells, setStageCells] = useState<
+    { identity: string; isHost: boolean; isSelf: boolean }[]
+  >([])
+  const [audioGuestIds, setAudioGuestIds] = useState<string[]>([])
+  const [speakingIds, setSpeakingIds] = useState<Set<string>>(new Set())
+  const [stageMutedIds, setStageMutedIds] = useState<Set<string>>(new Set())
+  const stageLayoutRef = useRef<StageLayoutMode>('full')
+  const cellElsRef = useRef(new Map<string, HTMLVideoElement>())
+  const cellTrackRef = useRef(new Map<string, Track>())
 
   // Viewer video quality: persisted per device, applied to the host's
   // main-stage publication whenever it is (re)subscribed.
@@ -558,6 +636,44 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     }
   }, [phase])
 
+  // Layout transitions (Phase 3 wave 2): in the full layout the
+  // host's camera track belongs on the main stage element; in
+  // the split and grid layouts it belongs in her layout cell, so
+  // detach it from the stage element (the cell attaches it) and
+  // put it back when the stage returns to one publisher.
+  useEffect(() => {
+    const room = roomRef.current
+    const stageEl = videoRef.current
+    if (!room || !stageEl) return
+    const host = hostIdRef.current
+    if (!host) return
+    let track: Track | undefined
+    if (host === room.localParticipant.identity) {
+      room.localParticipant.videoTrackPublications.forEach((pub) => {
+        if (pub.source === Track.Source.Camera && pub.track) track = pub.track
+      })
+    } else {
+      room.remoteParticipants.get(host)?.videoTrackPublications.forEach((pub) => {
+        if (pub.source === Track.Source.Camera && pub.track) {
+          track = pub.track as RemoteTrack
+        }
+      })
+    }
+    if (!track) return
+    const mode: StageLayoutMode =
+      stageCells.length === 0
+        ? 'full'
+        : stageCells.length === 1
+          ? stageCells[0].isHost
+            ? 'full'
+            : 'solo'
+          : stageCells.length === 2
+            ? 'split'
+            : 'grid'
+    if (mode === 'full') track.attach(stageEl)
+    else track.detach(stageEl)
+  }, [stageCells])
+
   // Audience sheet (top gifters + watching now) and TikTok-style join
   // chips: the room announces arrivals instead of silently counting.
   const [audienceOpen, setAudienceOpen] = useState(false)
@@ -595,16 +711,27 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       const list = await Promise.all(ids.map(async (uid) => ({ id: uid, ...(await profileFor(uid)) })))
       setAudience(list)
       // Co-hosts are the remote publishers who are not the host:
-      // only host and co-host tokens can publish, so a publishing
-      // remote participant is an accepted co-host by construction.
+      // only host and co-host tokens could publish before guests,
+      // so a publishing remote participant was an accepted
+      // co-host by construction. Guests changed that: an audio
+      // guest can publish too but cannot receive gifts, so the
+      // chips now require the camera source in the grant (an
+      // empty source list means every source is allowed).
       const nameById = new Map(list.map((x) => [x.id, x.name]))
       const pubs: Array<{ id: string; name: string }> = []
       room.remoteParticipants.forEach((p) => {
         if (p.identity === host || isPreviewIdentity(p.identity)) return
-        const canPublish = (
-          p as { permissions?: { canPublish?: boolean } }
-        ).permissions?.canPublish
-        if (canPublish) {
+        const perms = (
+          p as {
+            permissions?: { canPublish?: boolean; canPublishSources?: number[] }
+          }
+        ).permissions
+        if (!perms?.canPublish) return
+        const sources = perms.canPublishSources ?? []
+        const canCamera =
+          sources.length === 0 ||
+          sources.includes(Track.sourceToProto(Track.Source.Camera))
+        if (canCamera) {
           pubs.push({ id: p.identity, name: nameById.get(p.identity) ?? 'Co-host' })
         }
       })
@@ -644,35 +771,136 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     setMessages((prev) => (prev.some((p) => p.id === m.id) ? prev : [...prev.slice(-CHAT_MAX + 1), m]))
   }, [])
 
-  // Video routing for multiple publishers: the host track fills the
-  // main stage; every other publisher (an accepted co-host) gets a
-  // small tile in the tile strip.
+  // Stage publishers (Phase 3 wave 2): rebuild who is on stage
+  // from the room itself. Video publishers become layout cells
+  // (host first, then me, then everyone else); remote publishers
+  // with a microphone but no camera become the audio-guest row.
+  // Called from every track and participant event, so the layout
+  // always matches the room.
+  const syncStagePublishers = useCallback((room: Room) => {
+    const host = hostIdRef.current
+    const me = room.localParticipant.identity
+    const cells: { identity: string; isHost: boolean; isSelf: boolean }[] = []
+    const seen = new Set<string>()
+    const muted = new Set<string>()
+    const consider = (
+      identity: string,
+      pubs: Iterable<TrackPublication>
+    ) => {
+      let hasCam = false
+      for (const pub of pubs) {
+        if (pub.source === Track.Source.Camera && pub.track) hasCam = true
+        if (pub.source === Track.Source.Microphone && pub.isMuted) muted.add(identity)
+      }
+      if (hasCam && !seen.has(identity)) {
+        seen.add(identity)
+        cells.push({ identity, isHost: identity === host, isSelf: identity === me })
+      }
+    }
+    const remotes = [...room.remoteParticipants.values()].filter(
+      (p) => !isPreviewIdentity(p.identity)
+    )
+    const hostRemote = remotes.find((p) => p.identity === host)
+    if (hostRemote) consider(hostRemote.identity, hostRemote.trackPublications.values())
+    consider(me, room.localParticipant.trackPublications.values())
+    remotes.forEach((p) => {
+      if (p.identity !== host) consider(p.identity, p.trackPublications.values())
+    })
+    const audio: string[] = []
+    remotes.forEach((p) => {
+      if (p.identity === host || seen.has(p.identity)) return
+      let hasAudio = false
+      p.trackPublications.forEach((pub) => {
+        if (pub.source === Track.Source.Microphone && pub.track) hasAudio = true
+      })
+      if (hasAudio) audio.push(p.identity)
+    })
+    setStageCells((prev) =>
+      prev.length === cells.length &&
+      prev.every((c, i) => c.identity === cells[i].identity)
+        ? prev
+        : cells
+    )
+    setAudioGuestIds((prev) =>
+      prev.length === audio.length && prev.every((x, i) => x === audio[i]) ? prev : audio
+    )
+    setStageMutedIds((prev) =>
+      prev.size === muted.size && [...muted].every((x) => prev.has(x)) ? prev : muted
+    )
+    stageLayoutRef.current =
+      cells.length === 0
+        ? 'full'
+        : cells.length === 1
+          ? cells[0].isHost
+            ? 'full'
+            : 'solo'
+          : cells.length === 2
+            ? 'split'
+            : 'grid'
+  }, [])
+
+  // Attach one participant's current camera track to their layout
+  // cell (and detach whatever the cell showed before). Cells call
+  // this through onCellVideo when they mount; track events call
+  // it again when a track is replaced.
+  const paintCell = useCallback((identity: string) => {
+    const el = cellElsRef.current.get(identity)
+    const room = roomRef.current
+    if (!el || !room) return
+    let track: Track | undefined
+    if (identity === room.localParticipant.identity) {
+      room.localParticipant.videoTrackPublications.forEach((pub) => {
+        if (pub.source === Track.Source.Camera && pub.track) track = pub.track
+      })
+    } else {
+      room.remoteParticipants.get(identity)?.videoTrackPublications.forEach((pub) => {
+        if (pub.source === Track.Source.Camera && pub.track) {
+          track = pub.track as RemoteTrack
+        }
+      })
+    }
+    const prev = cellTrackRef.current.get(identity)
+    if (prev && prev !== track) {
+      prev.detach(el)
+      cellTrackRef.current.delete(identity)
+    }
+    if (track) {
+      track.attach(el)
+      cellTrackRef.current.set(identity, track)
+    }
+  }, [])
+  const paintCellRef = useRef(paintCell)
+  paintCellRef.current = paintCell
+
+  const onCellVideo = useCallback(
+    (identity: string, el: HTMLVideoElement | null) => {
+      if (el) {
+        cellElsRef.current.set(identity, el)
+        paintCell(identity)
+        return
+      }
+      const prevEl = cellElsRef.current.get(identity)
+      const prevTrack = cellTrackRef.current.get(identity)
+      if (prevEl && prevTrack) prevTrack.detach(prevEl)
+      cellElsRef.current.delete(identity)
+      cellTrackRef.current.delete(identity)
+    },
+    [paintCell]
+  )
+
+  // Video routing for multiple publishers: the host track fills
+  // the main stage while the layout is 'full'; in the split and
+  // grid layouts every publisher, the host included, renders in
+  // a layout cell and paintCell does the attaching.
   const attachRemoteVideo = useCallback((track: RemoteTrack, identity?: string) => {
     if (track.kind !== Track.Kind.Video) return
     if (!identity || identity === hostIdRef.current) {
-      if (videoRef.current) track.attach(videoRef.current)
+      if (stageLayoutRef.current === 'full' && videoRef.current) {
+        track.attach(videoRef.current)
+      }
       return
     }
-    const container = tilesRef.current
-    if (!container) return
-    let el = tileElsRef.current.get(identity)
-    if (!el) {
-      el = document.createElement('video')
-      el.autoplay = true
-      el.playsInline = true
-      el.className = 'h-24 w-[4.5rem] rounded-xl border border-white/40 bg-black object-cover'
-      container.appendChild(el)
-      tileElsRef.current.set(identity, el)
-    }
-    track.attach(el)
-  }, [])
-
-  const detachTile = useCallback((identity: string) => {
-    const el = tileElsRef.current.get(identity)
-    if (el) {
-      el.remove()
-      tileElsRef.current.delete(identity)
-    }
+    paintCellRef.current(identity)
   }, [])
 
   // Quality application. In livekit-client v2.23 a manual quality on
@@ -744,6 +972,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           delta?: number
           type?: string
           text?: string
+          userId?: string
+          policy?: string
+          muted?: boolean
+          request?: GuestEntry | null
           giftId?: string
           qty?: number
           coins?: number
@@ -772,9 +1004,23 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         // a client forgery (viewer tokens cannot publish data at
         // all now, so this is belt and braces) and is dropped. The
         // one client-authored topic left is the host's own pin.
-        const serverOnlyTopics: (string | undefined)[] = [CHAT_TOPIC, GIFT_TOPIC, LIKE_TOPIC, 'goal', 'match']
+        const serverOnlyTopics: (string | undefined)[] = [CHAT_TOPIC, GIFT_TOPIC, LIKE_TOPIC, 'goal', 'match', 'guest']
         if (participant && serverOnlyTopics.includes(parsed.topic)) return
         if (participant && parsed.topic === 'pin' && participant.identity !== hostIdRef.current) return
+        if (parsed.topic === 'guest') {
+          // Guest announcements from the guests route: policy
+          // changes, requests, accepts, declines, removals and
+          // stage mutes. The handler lives below with the guest
+          // actions; the ref keeps this parser free of ordering.
+          guestPacketRef.current({
+            type: parsed.type,
+            userId: parsed.userId,
+            policy: parsed.policy,
+            request: parsed.request ?? null,
+            muted: parsed.muted,
+          })
+          return
+        }
         if (parsed.topic === 'goal') {
           // Goal announcements from the goal route: the full
           // goal on a create, null on a cancel. Progress between
@@ -1030,6 +1276,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     audienceOpen ||
     companionOpen ||
     moreOpen ||
+    guestSheetOpen ||
     fanClubOpen ||
     fanPromptOpen ||
     showLiveEmoji
@@ -1169,38 +1416,69 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         if (participant && participant.identity === hostIdRef.current && track.kind === Track.Kind.Video) {
           setHostAway(null)
         }
+        if (participant) paintCellRef.current(participant.identity)
+        syncStagePublishers(room)
       })
       room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, _pub: unknown, participant: RemoteParticipant) => {
         if (track.kind === Track.Kind.Audio) detachAudio(track)
         if (participant && participant.identity !== hostIdRef.current) {
-          detachTile(participant.identity)
+          paintCellRef.current(participant.identity)
         } else if (!selfIsHost()) {
           hostVideoPubRef.current = null
           setHostAway(room.remoteParticipants.has(hostIdRef.current ?? '') ? 'camoff' : 'away')
         }
+        syncStagePublishers(room)
       })
       room.on(RoomEvent.TrackMuted, (pub: TrackPublication, participant: Participant) => {
         if (participant.identity === hostIdRef.current && pub.kind === Track.Kind.Video) {
           setHostAway((a) => (a === 'away' ? a : 'camoff'))
         }
+        syncStagePublishers(room)
       })
       room.on(RoomEvent.TrackUnmuted, (pub: TrackPublication, participant: Participant) => {
         if (participant.identity === hostIdRef.current && pub.kind === Track.Kind.Video) {
           setHostAway(null)
         }
+        syncStagePublishers(room)
       })
       room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
         updateViewers()
         if (participant && participant.identity === hostIdRef.current) setHostAway(null)
         if (participant) void pushJoin(participant.identity)
+        syncStagePublishers(room)
       })
       room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
         updateViewers()
-        if (participant && participant.identity !== hostIdRef.current) {
-          detachTile(participant.identity)
-        } else if (participant && !selfIsHost()) {
+        if (participant && participant.identity === hostIdRef.current && !selfIsHost()) {
           setHostAway('away')
         }
+        syncStagePublishers(room)
+      })
+      // My own publishes and unpublishes (host presenting, a
+      // co-host swap, a guest grant) reshape the stage too.
+      room.on(RoomEvent.LocalTrackPublished, () => {
+        paintCellRef.current(room.localParticipant.identity)
+        syncStagePublishers(room)
+      })
+      room.on(RoomEvent.LocalTrackUnpublished, () => {
+        paintCellRef.current(room.localParticipant.identity)
+        syncStagePublishers(room)
+      })
+      // Speaking rings for the audio-guest row and the cells.
+      room.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
+        setSpeakingIds(new Set(speakers.map((s) => s.identity)))
+      })
+      // A guest grant or revocation lands here: the server flipped
+      // my permissions on THIS connection. The handler (defined
+      // with the guest actions below) publishes or unpublishes my
+      // microphone and camera to match. Remote participants'
+      // permission changes reshape the audience and gift chips.
+      room.on(RoomEvent.ParticipantPermissionsChanged, (_prev: unknown, participant: Participant) => {
+        if (participant === room.localParticipant) {
+          guestGrantRef.current(room)
+        }
+        void syncAudience(room)
+        syncStagePublishers(room)
       })
       room.on(RoomEvent.DataReceived, handleDataPacket)
 
@@ -1251,7 +1529,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         ensureReconnectLoop().start()
       })
     },
-    [attachRemoteVideo, noteHostVideoPub, detachTile, syncAudience, pushJoin, handleDataPacket, attachAudio, detachAudio, setAudioBlocked, ensureReconnectLoop, applySoundMute]
+    [attachRemoteVideo, noteHostVideoPub, syncStagePublishers, syncAudience, pushJoin, handleDataPacket, attachAudio, detachAudio, setAudioBlocked, ensureReconnectLoop, applySoundMute]
   )
 
   // Attach everything already published when a connection lands:
@@ -1267,8 +1545,9 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           }
         })
       })
+      syncStagePublishers(room)
     },
-    [attachRemoteVideo, noteHostVideoPub, attachAudio]
+    [attachRemoteVideo, noteHostVideoPub, attachAudio, syncStagePublishers]
   )
 
   // Presenting, first connect: publish the tracks the studio
@@ -1392,6 +1671,11 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     if (role === 'host') {
       await republishHost(room, id)
     } else {
+      // A guest's permission grant died with the old connection;
+      // re-reading my standing re-grants it on this one when my
+      // accepted request still stands (the guests restore path).
+      restoredGuestRef.current = false
+      loadGuestsRef.current()
       // The host may have left while this screen was away.
       const hostP = room.remoteParticipants.get(hostIdRef.current ?? '')
       if (!hostP) setHostAway('away')
@@ -1437,7 +1721,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
 
       const { data: session } = await supabase
         .from('live_sessions')
-        .select('id, provider_id, title, price_ngn, ticket_coins, fans_free, teaser_url, access_mode, status, pinned_text, slow_mode_seconds, blocked_words, like_count, chat_mode')
+        .select('id, provider_id, title, price_ngn, ticket_coins, fans_free, teaser_url, access_mode, status, pinned_text, slow_mode_seconds, blocked_words, like_count, chat_mode, guest_policy')
         .eq('id', id)
         .maybeSingle()
       if (cancelled) return
@@ -1461,6 +1745,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       setPinDraft(session.pinned_text ?? '')
       setSlowSel(session.slow_mode_seconds ?? 0)
       setChatMode((session.chat_mode as ChatMode | null) ?? 'all')
+      setGuestPolicy(
+        ((session as { guest_policy?: string | null }).guest_policy as GuestPolicy | null) ??
+          'off'
+      )
       setBlockedDraft((session.blocked_words ?? []).join(', '))
 
       const { data: mods } = await supabase
@@ -1500,6 +1788,26 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         }
         if (myCohost?.status === 'invited') setCohostInvite('invited')
         else if (myCohost?.status === 'accepted') setCohostInvite('accepted')
+      }
+
+      // My own standing for the guest sheet: only a verified
+      // Companion may ask to join with video (the guests route
+      // checks the same rule server-side).
+      const { data: myProf } = await supabase
+        .from('profiles')
+        .select('role, is_verified, verification_status')
+        .eq('id', user.id)
+        .maybeSingle()
+      if (!cancelled && myProf) {
+        const mp = myProf as {
+          role: string | null
+          is_verified: boolean | null
+          verification_status: string | null
+        }
+        setMyCanVideo(
+          (mp.role === 'model' || mp.role === 'admin' || mp.role === 'super_admin') &&
+            (mp.is_verified === true || mp.verification_status === 'verified')
+        )
       }
 
       const { data: prof } = await supabase
@@ -1715,10 +2023,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
               pinned_text?: string | null
               slow_mode_seconds?: number
               blocked_words?: string[]
+              guest_policy?: string
             }
             if ('pinned_text' in row) setPinnedText(row.pinned_text ?? null)
             if (typeof row.slow_mode_seconds === 'number') setSlowSel(row.slow_mode_seconds)
             if (Array.isArray(row.blocked_words)) setBlockedDraft(row.blocked_words.join(', '))
+            if (
+              row.guest_policy === 'off' ||
+              row.guest_policy === 'audio' ||
+              row.guest_policy === 'video'
+            ) {
+              setGuestPolicy(row.guest_policy)
+            }
           }
         )
         .subscribe()
@@ -1776,6 +2092,328 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     setChatBlocked(msg)
     window.setTimeout(() => setChatBlocked(''), 5000)
   }, [])
+
+  /* ------------------------- guests (Phase 3 wave 2) ---------------------- */
+
+  // One POST to the guests route; throws with the route's own
+  // sentence so callers can show it as-is.
+  const guestPost = useCallback(
+    async (payload: Record<string, unknown>) => {
+      const res = await fetch('/api/live/guests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: id, ...payload }),
+      })
+      const j = (await res.json().catch(() => ({}))) as {
+        error?: string
+        request?: GuestEntry
+        policy?: GuestPolicy
+      }
+      if (!res.ok) throw new Error(j.error || 'Guest action failed')
+      return j
+    },
+    [id]
+  )
+
+  // Refresh the guest picture from the route: the policy, my own
+  // standing, and (for the host and moderators with the guests
+  // perm) the pending and accepted lists. Also the restore path:
+  // after a reload my accepted row still stands server-side, so
+  // ask the route to re-grant publishing on this new connection.
+  const loadGuests = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `/api/live/guests?sessionId=${encodeURIComponent(id)}`
+      )
+      if (!res.ok) return
+      const j = (await res.json()) as {
+        policy?: string
+        mine?: GuestEntry | null
+        pending?: GuestEntry[]
+        accepted?: GuestEntry[]
+      }
+      if (j.policy === 'off' || j.policy === 'audio' || j.policy === 'video') {
+        setGuestPolicy(j.policy)
+      }
+      if (j.mine !== undefined) {
+        setMyGuestRequest(j.mine)
+        if (j.mine && j.mine.source === 'invite' && j.mine.status === 'pending') {
+          setInviteViaGuests(true)
+          setCohostInvite('invited')
+        }
+        if (
+          j.mine &&
+          j.mine.status === 'accepted' &&
+          !restoredGuestRef.current &&
+          myRoleRef.current === 'viewer'
+        ) {
+          restoredGuestRef.current = true
+          void guestPost({ action: 'restore' }).catch(() => {})
+        }
+      }
+      if (Array.isArray(j.pending)) setGuestPending(j.pending)
+      if (Array.isArray(j.accepted)) setGuestAccepted(j.accepted)
+    } catch {
+      /* guest state is best effort; packets keep it fresh */
+    }
+  }, [id, guestPost])
+  loadGuestsRef.current = () => {
+    void loadGuests()
+  }
+
+  useEffect(() => {
+    if (phase === 'live') void loadGuests()
+  }, [phase, loadGuests])
+
+  useEffect(() => {
+    if (panelOpen) void loadGuests()
+  }, [panelOpen, loadGuests])
+
+  // Guest packets (server-authored, topic 'guest'): keep the
+  // policy, my standing, and the host's lists live without any
+  // polling.
+  const handleGuestPacket = useCallback(
+    (p: {
+      type?: string
+      userId?: string
+      policy?: string
+      request?: GuestEntry | null
+      muted?: boolean
+    }) => {
+      const me = myIdRef.current
+      if (
+        p.type === 'policy' &&
+        (p.policy === 'off' || p.policy === 'audio' || p.policy === 'video')
+      ) {
+        setGuestPolicy(p.policy)
+        return
+      }
+      if (p.type === 'request') {
+        if (
+          p.userId === me &&
+          p.request &&
+          p.request.source === 'invite' &&
+          p.request.status === 'pending'
+        ) {
+          setInviteViaGuests(true)
+          setCohostInvite('invited')
+        }
+        loadGuestsRef.current()
+        return
+      }
+      if (p.type === 'accepted') {
+        if (p.userId === me && p.request) setMyGuestRequest(p.request)
+        loadGuestsRef.current()
+        return
+      }
+      if (p.type === 'declined') {
+        if (p.userId === me) {
+          if (p.request) setMyGuestRequest(p.request)
+          setCohostInvite(null)
+          setInviteViaGuests(false)
+          showChatError('The host did not accept your request to join.')
+        }
+        loadGuestsRef.current()
+        return
+      }
+      if (p.type === 'removed') {
+        if (p.userId === me) {
+          setMyGuestRequest(null)
+          setAmGuest(false)
+        }
+        if (p.userId) {
+          const gone = p.userId
+          setMutedGuestIds((prev) => {
+            if (!prev.has(gone)) return prev
+            const next = new Set(prev)
+            next.delete(gone)
+            return next
+          })
+        }
+        loadGuestsRef.current()
+        return
+      }
+      if (p.type === 'muted' && p.userId) {
+        const target = p.userId
+        setMutedGuestIds((prev) => {
+          const next = new Set(prev)
+          if (p.muted) next.add(target)
+          else next.delete(target)
+          return next
+        })
+      }
+    },
+    [showChatError]
+  )
+  guestPacketRef.current = handleGuestPacket
+
+  // The grant handler: LiveKit fires ParticipantPermissionsChanged
+  // on my participant when the server flips my permissions. Match
+  // my local tracks to the grant: publish the microphone (and the
+  // camera when the grant includes it) on THIS connection, and
+  // unpublish cleanly the moment the grant is revoked. Hosts and
+  // old-flow co-hosts publish through their own paths and skip.
+  const handleGuestGrant = useCallback(
+    async (room: Room) => {
+      if (myRoleRef.current !== 'viewer') return
+      const lp = room.localParticipant
+      const perms = lp.permissions as
+        | { canPublish?: boolean; canPublishSources?: number[] }
+        | undefined
+      const sources = perms?.canPublishSources ?? []
+      const canMic =
+        !!perms?.canPublish &&
+        (sources.length === 0 ||
+          sources.includes(Track.sourceToProto(Track.Source.Microphone)))
+      const canCam =
+        !!perms?.canPublish &&
+        (sources.length === 0 ||
+          sources.includes(Track.sourceToProto(Track.Source.Camera)))
+      if (!canCam && guestCamRef.current) {
+        const t = guestCamRef.current
+        guestCamRef.current = null
+        try {
+          await lp.unpublishTrack(t, true)
+        } catch {
+          /* already unpublished */
+        }
+      }
+      if (!canMic && guestMicRef.current) {
+        const t = guestMicRef.current
+        guestMicRef.current = null
+        setGuestMicMuted(false)
+        try {
+          await lp.unpublishTrack(t, true)
+        } catch {
+          /* already unpublished */
+        }
+      }
+      if (!perms?.canPublish) {
+        setAmGuest(false)
+        syncStagePublishers(room)
+        return
+      }
+      try {
+        if (canMic && !guestMicRef.current) {
+          const mic = await createLocalAudioTrack()
+          guestMicRef.current = mic
+          await lp.publishTrack(mic)
+        }
+        if (canCam && !guestCamRef.current) {
+          const cam = await createLocalVideoTrack({ facingMode: 'user' })
+          guestCamRef.current = cam
+          await lp.publishTrack(cam, CAMERA_PUBLISH_OPTIONS)
+        }
+        setAmGuest(true)
+      } catch {
+        showChatError('Allow your microphone and camera to join as a guest.')
+      }
+      syncStagePublishers(room)
+    },
+    [showChatError, syncStagePublishers]
+  )
+  guestGrantRef.current = (room: Room) => {
+    void handleGuestGrant(room)
+  }
+
+  // Leave the stage myself: unpublish locally at once, then tell
+  // the route, which revokes the grant and ends my request row.
+  const leaveGuest = useCallback(async () => {
+    const room = roomRef.current
+    if (room) {
+      const lp = room.localParticipant
+      if (guestCamRef.current) {
+        const t = guestCamRef.current
+        guestCamRef.current = null
+        try {
+          await lp.unpublishTrack(t, true)
+        } catch {
+          /* already unpublished */
+        }
+      }
+      if (guestMicRef.current) {
+        const t = guestMicRef.current
+        guestMicRef.current = null
+        try {
+          await lp.unpublishTrack(t, true)
+        } catch {
+          /* already unpublished */
+        }
+      }
+      syncStagePublishers(room)
+    }
+    setAmGuest(false)
+    setGuestMicMuted(false)
+    setMyGuestRequest(null)
+    if (myIdRef.current) {
+      try {
+        await guestPost({ action: 'remove', userId: myIdRef.current })
+      } catch {
+        /* the local leave already landed; the row ends server-side too */
+      }
+    }
+  }, [guestPost, syncStagePublishers])
+
+  const toggleGuestMic = useCallback(async () => {
+    const mic = guestMicRef.current
+    if (!mic) return
+    try {
+      if (guestMicMuted) {
+        await mic.unmute()
+        setGuestMicMuted(false)
+      } else {
+        await mic.mute()
+        setGuestMicMuted(true)
+      }
+    } catch {
+      /* the stage state did not change */
+    }
+  }, [guestMicMuted])
+
+  const requestGuest = useCallback(
+    async (kind: 'audio' | 'video') => {
+      if (guestBusy) return
+      setGuestBusy(true)
+      try {
+        const j = await guestPost({ action: 'request', kind })
+        if (j.request) setMyGuestRequest(j.request)
+        setGuestSheetOpen(false)
+      } catch (e) {
+        showChatError(e instanceof Error ? e.message : 'Request failed.')
+      } finally {
+        setGuestBusy(false)
+      }
+    },
+    [guestBusy, guestPost, showChatError]
+  )
+
+  // Host and moderator guest actions from the panel: run the
+  // action, report through the panel message, refresh the lists.
+  const guestAction = useCallback(
+    async (payload: Record<string, unknown>, okMsg?: string) => {
+      try {
+        await guestPost(payload)
+        if (okMsg) setPanelMsg(okMsg)
+      } catch (e) {
+        setPanelMsg(e instanceof Error ? e.message : 'Guest action failed')
+      }
+      void loadGuests()
+    },
+    [guestPost, loadGuests]
+  )
+
+  const setGuestPolicyAction = useCallback(
+    async (next: GuestPolicy) => {
+      setGuestPolicy(next)
+      try {
+        await guestPost({ action: 'set_policy', policy: next })
+      } catch (e) {
+        setPanelMsg(e instanceof Error ? e.message : 'Could not save guest setting')
+        void loadGuests()
+      }
+    },
+    [guestPost, loadGuests]
+  )
   const sendChat = useCallback(async () => {
     const body = draft.trim()
     if (!body) return
@@ -2447,10 +3085,31 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelOpen, myId, hostId, id])
 
-  // Co-host accept: respond, then reconnect with a publisher token and
-  // publish camera and mic into the same room.
+  // Co-host accept, two roads. An invite that arrived through
+  // the guests system is answered on the guests route: the server
+  // grants publishing on THIS connection, and the permission
+  // handler publishes my camera and mic with no reconnect. An
+  // older invite (live_cohosts only) keeps its original road:
+  // respond, then reconnect with a publisher token.
   const acceptCohost = useCallback(async () => {
     if (cohostBusy) return
+    const guestInvite =
+      inviteViaGuests ||
+      (myGuestRequest?.source === 'invite' && myGuestRequest?.status === 'pending')
+    if (guestInvite) {
+      setCohostBusy(true)
+      try {
+        await guestPost({ action: 'respond', accept: true })
+        setCohostInvite('accepted')
+      } catch (e) {
+        showChatError(
+          e instanceof Error ? e.message : 'Could not join as a co-host.'
+        )
+      } finally {
+        setCohostBusy(false)
+      }
+      return
+    }
     setCohostBusy(true)
     try {
       const res = await fetch('/api/live/cohost', {
@@ -2475,8 +3134,6 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       myRoleRef.current = 'cohost'
       leavingRef.current = true
       roomRef.current?.disconnect()
-      tileElsRef.current.forEach((el) => el.remove())
-      tileElsRef.current.clear()
 
       const room = new Room({ adaptiveStream: true, dynacast: true })
       roomRef.current = room
@@ -2490,26 +3147,31 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       const mic = await createLocalAudioTrack()
       await room.localParticipant.publishTrack(cam, CAMERA_PUBLISH_OPTIONS)
       await room.localParticipant.publishTrack(mic)
-      // Own preview tile so the co-host can see themselves.
-      const container = tilesRef.current
-      if (container) {
-        const el = document.createElement('video')
-        el.autoplay = true
-        el.playsInline = true
-        el.muted = true
-        el.className = 'h-24 w-[4.5rem] rounded-xl border-2 border-gold bg-black object-cover'
-        container.appendChild(el)
-        tileElsRef.current.set('__self__', el)
-        cam.attach(el)
-      }
+      // My own camera joins the stage layout like every other
+      // publisher; LocalTrackPublished resyncs the cells.
+      syncStagePublishers(room)
     } catch {
       showChatError('Co-host connect failed. You are still watching as a viewer.')
     } finally {
       setCohostBusy(false)
     }
-  }, [id, cohostBusy, showChatError, wireRoomEvents, sweepRemoteTracks])
+  }, [id, cohostBusy, inviteViaGuests, myGuestRequest, guestPost, showChatError, wireRoomEvents, sweepRemoteTracks, syncStagePublishers])
 
   const declineCohost = useCallback(async () => {
+    const guestInvite =
+      inviteViaGuests ||
+      (myGuestRequest?.source === 'invite' && myGuestRequest?.status === 'pending')
+    if (guestInvite) {
+      try {
+        await guestPost({ action: 'respond', accept: false })
+      } catch {
+        /* best effort */
+      }
+      setCohostInvite(null)
+      setInviteViaGuests(false)
+      setMyGuestRequest(null)
+      return
+    }
     try {
       await fetch('/api/live/cohost', {
         method: 'POST',
@@ -2520,7 +3182,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       /* best effort */
     }
     setCohostInvite(null)
-  }, [id])
+  }, [id, inviteViaGuests, myGuestRequest, guestPost])
 
   const handleVideoTap = useCallback(
     (e: React.MouseEvent<HTMLVideoElement>) => {
@@ -2995,6 +3657,175 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const awaySubj = pro ? pro.subject : hostName
   const isHostMe = !!myId && !!hostId && myId === hostId
   const canModerate = isHostMe || isModerator
+  const canManageGuests = isHostMe || myModPerms?.guests === true
+
+  // Stage layout views (Phase 3 wave 2): display names and
+  // avatars resolve from the audience list (kept fresh by
+  // syncAudience), falling back to the profile cache.
+  const stageLayout: StageLayoutMode =
+    stageCells.length === 0
+      ? 'full'
+      : stageCells.length === 1
+        ? stageCells[0].isHost
+          ? 'full'
+          : 'solo'
+        : stageCells.length === 2
+          ? 'split'
+          : 'grid'
+  const displayFor = (uid: string): { name: string; avatar: string | null } => {
+    const fromAudience = audience.find((a) => a.id === uid)
+    if (fromAudience) return { name: fromAudience.name, avatar: fromAudience.avatar }
+    const cached = profileCacheRef.current.get(uid)
+    if (cached) return cached
+    return {
+      name: uid === hostId ? (stream?.provider?.display_name ?? 'Host') : 'Guest',
+      avatar: null,
+    }
+  }
+  const stageCellViews: StageCell[] = stageCells.map((c) => {
+    const d = displayFor(c.identity)
+    return {
+      identity: c.identity,
+      name: d.name,
+      avatar: d.avatar,
+      isSelf: c.isSelf,
+      isHost: c.isHost,
+      speaking: speakingIds.has(c.identity),
+      micMuted: stageMutedIds.has(c.identity),
+    }
+  })
+  const audioGuestViews: StageAudioGuest[] = audioGuestIds.map((uid) => {
+    const d = displayFor(uid)
+    return {
+      identity: uid,
+      name: d.name,
+      avatar: d.avatar,
+      speaking: speakingIds.has(uid),
+    }
+  })
+
+  // The panel's guest lists, shared by the host's guests section
+  // and the moderator variant (a moderator with the guests perm
+  // manages requests and the stage, but not the policy).
+  const guestListsJsx = (
+    <>
+      {guestPending.length > 0 && (
+        <div className="mt-3 space-y-2">
+          <p className="text-sm font-semibold text-white/70">Waiting to join</p>
+          {guestPending.map((g) => (
+            <div
+              key={g.id}
+              className="flex items-center gap-3 rounded-2xl bg-white/5 px-3 py-2.5 ring-1 ring-white/10"
+            >
+              {g.avatar ? (
+                <img
+                  src={g.avatar}
+                  alt=""
+                  className="h-10 w-10 shrink-0 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-bold text-white">
+                  {g.name[0]?.toUpperCase() ?? 'G'}
+                </span>
+              )}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold text-white">
+                  {g.name}
+                </span>
+                <span className="block text-sm text-white/50">
+                  {g.kind === 'video' ? 'Camera' : 'Voice'}
+                  {g.source === 'invite' ? ' · invited by you' : ''}
+                </span>
+              </span>
+              <button
+                onClick={() =>
+                  void guestAction(
+                    { action: 'accept', requestId: g.id },
+                    `${g.name} is on your stage now.`
+                  )
+                }
+                className="min-h-[44px] shrink-0 rounded-xl bg-primary px-3.5 py-2 text-sm font-bold text-white"
+              >
+                Accept
+              </button>
+              <button
+                onClick={() =>
+                  void guestAction({ action: 'decline', requestId: g.id })
+                }
+                className="min-h-[44px] shrink-0 rounded-xl bg-white/10 px-3.5 py-2 text-sm font-semibold text-white"
+              >
+                Decline
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {guestAccepted.length > 0 && (
+        <div className="mt-3 space-y-2">
+          <p className="text-sm font-semibold text-white/70">On stage now</p>
+          {guestAccepted.map((g) => (
+            <div
+              key={g.id}
+              className="flex items-center gap-3 rounded-2xl bg-white/5 px-3 py-2.5 ring-1 ring-white/10"
+            >
+              {g.avatar ? (
+                <img
+                  src={g.avatar}
+                  alt=""
+                  className="h-10 w-10 shrink-0 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-bold text-white">
+                  {g.name[0]?.toUpperCase() ?? 'G'}
+                </span>
+              )}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold text-white">
+                  {g.name}
+                </span>
+                <span className="block text-sm text-white/50">
+                  {g.kind === 'video' ? 'Camera' : 'Voice'}
+                </span>
+              </span>
+              <button
+                onClick={() =>
+                  void guestAction({
+                    action: 'mute',
+                    userId: g.userId,
+                    muted: !mutedGuestIds.has(g.userId),
+                  })
+                }
+                className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-sm font-semibold text-white"
+              >
+                {mutedGuestIds.has(g.userId) ? (
+                  <Mic className="h-4 w-4" />
+                ) : (
+                  <MicOff className="h-4 w-4" />
+                )}
+                {mutedGuestIds.has(g.userId) ? 'Unmute' : 'Mute'}
+              </button>
+              <button
+                onClick={() =>
+                  void guestAction(
+                    { action: 'remove', userId: g.userId },
+                    `${g.name} has left the stage.`
+                  )
+                }
+                className="min-h-[44px] shrink-0 rounded-xl bg-red-600/85 px-3.5 py-2 text-sm font-bold text-white"
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {guestPending.length === 0 && guestAccepted.length === 0 && (
+        <p className="mt-2 text-sm text-white/55">
+          No guest requests right now. When a viewer asks to join, they appear here.
+        </p>
+      )}
+    </>
+  )
   const visibleMessages = messages.filter((m) => !deletedIds.has(m.id))
   const pkMine = pkBattle ? (pkBattle.mineIsA ? pkBattle.scores.a : pkBattle.scores.b) : 0
   const pkTheirs = pkBattle ? (pkBattle.mineIsA ? pkBattle.scores.b : pkBattle.scores.a) : 0
@@ -3049,6 +3880,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         videoRef={videoRef}
         audioBoxRef={audioBoxRef}
         tilesRef={tilesRef}
+        layout={stageLayout}
+        cells={stageCellViews}
+        audioGuests={audioGuestViews}
+        onCellVideo={onCellVideo}
         onStagePointerDown={() => {
           // First touch on the stage is the gesture the browser
           // wants before sound: remember it and try to unlock
@@ -3371,6 +4206,22 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           >
             <p className="text-sm font-bold text-white">More</p>
             <div className="mt-4 space-y-2">
+              {!isHostMe && !amGuest && guestPolicy !== 'off' && (
+                <button
+                  onClick={() => {
+                    setMoreOpen(false)
+                    setGuestSheetOpen(true)
+                  }}
+                  className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white"
+                >
+                  <Mic className="h-4 w-4 shrink-0 text-champagne" />
+                  {myGuestRequest?.status === 'pending'
+                    ? 'Join requested'
+                    : myGuestRequest?.status === 'accepted'
+                      ? 'You are a guest in this live'
+                      : 'Request to join'}
+                </button>
+              )}
               {!isHostMe && hostId && (
                 <button
                   onClick={() => {
@@ -3416,6 +4267,87 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 Cancel
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Request to join sheet: the viewer picks voice (any
+          viewer, when the room takes guests) or camera (video
+          rooms, verified Companions only) and asks. The host
+          approves from her panel; the grant then lands on this
+          same connection. */}
+      {guestSheetOpen && (
+        <div className="absolute inset-0 z-40 flex items-end justify-center bg-black/60" onClick={() => setGuestSheetOpen(false)}>
+          <div
+            className="w-full max-w-md rounded-t-3xl border-t border-white/10 bg-live-surface p-5 pb-[max(2rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-sm font-bold text-white">Join the live</p>
+            <p className="mt-2 text-sm leading-relaxed text-white/65">
+              The Companion hears you live. Everyone in the room can hear you.
+            </p>
+            {myGuestRequest?.status === 'pending' ? (
+              <>
+                <p className="mt-4 rounded-2xl bg-white/5 px-4 py-3 text-sm text-white/75 ring-1 ring-white/10">
+                  Your request is with {hostName}. You join the moment it is accepted.
+                </p>
+                <button
+                  onClick={() => setGuestSheetOpen(false)}
+                  className="mt-3 min-h-[48px] w-full rounded-2xl bg-white/10 px-4 py-3 text-sm font-semibold text-white"
+                >
+                  Keep watching
+                </button>
+              </>
+            ) : myGuestRequest?.status === 'accepted' ? (
+              <>
+                <p className="mt-4 rounded-2xl bg-white/5 px-4 py-3 text-sm text-white/75 ring-1 ring-white/10">
+                  You are a guest in this live. Your place on the stage is being restored.
+                </p>
+                <button
+                  onClick={() => setGuestSheetOpen(false)}
+                  className="mt-3 min-h-[48px] w-full rounded-2xl bg-white/10 px-4 py-3 text-sm font-semibold text-white"
+                >
+                  Keep watching
+                </button>
+              </>
+            ) : (
+              <div className="mt-4 space-y-2">
+                {myGuestRequest?.status === 'declined' && (
+                  <p className="text-sm text-white/55">
+                    Your last request was not accepted. You can ask again.
+                  </p>
+                )}
+                <button
+                  onClick={() => void requestGuest('audio')}
+                  disabled={guestBusy}
+                  className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-primary px-4 py-3 text-left text-sm font-bold text-white disabled:opacity-60"
+                >
+                  <Mic className="h-4 w-4 shrink-0" />
+                  {guestBusy ? 'Asking...' : 'Join with voice'}
+                </button>
+                {guestPolicy === 'video' && (
+                  <>
+                    <button
+                      onClick={() => void requestGuest('video')}
+                      disabled={guestBusy || !myCanVideo}
+                      className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white disabled:opacity-50"
+                    >
+                      <Video className="h-4 w-4 shrink-0" />
+                      Join with video
+                    </button>
+                    <p className="text-sm text-white/55">
+                      Only verified Companions can join with video.
+                    </p>
+                  </>
+                )}
+                <button
+                  onClick={() => setGuestSheetOpen(false)}
+                  className="min-h-[44px] w-full py-2 text-sm text-white/55"
+                >
+                  Not now
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -3766,11 +4698,39 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                   )}
                 </div>
 
-                {/* Co-host */}
+                {/* Guests: who may ask onto the stage, the
+                    requests waiting on you, and who is on stage
+                    now. Accepting grants publishing on the
+                    guest's existing connection (guests route);
+                    there is no reconnect and no new token. */}
                 <div id="panel-sec-guests" className="scroll-mt-2">
                   <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
-                    Co-host
-                    <HelpTip text="Invite another companion by username and, once they accept, they join this stream live on camera beside you." />
+                    Guests
+                    <HelpTip text="Guests join your stage from inside this live. Voice guests are heard by everyone; verified Companions can also join on camera. You approve every guest, and removing one ends their stage time at once." />
+                  </p>
+                  <div className="mt-2 grid grid-cols-3 gap-2">
+                    {GUEST_POLICY_OPTIONS.map((o) => (
+                      <button
+                        key={o.value}
+                        onClick={() => void setGuestPolicyAction(o.value)}
+                        aria-pressed={guestPolicy === o.value}
+                        className={
+                          guestPolicy === o.value
+                            ? 'min-h-[44px] rounded-xl bg-primary px-2 py-2 text-sm font-bold text-white'
+                            : 'min-h-[44px] rounded-xl bg-white/10 px-2 py-2 text-sm font-semibold text-white'
+                        }
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-sm text-white/55">
+                    {GUEST_POLICY_OPTIONS.find((o) => o.value === guestPolicy)?.help}
+                  </p>
+                  {guestListsJsx}
+                  <p className="mt-4 flex items-center gap-1 text-sm font-semibold text-white/70">
+                    Invite a Companion
+                    <HelpTip text="Invite a verified Companion by username. When she accepts, she joins this live on camera beside you." />
                   </p>
                   <div className="mt-2 flex gap-2">
                     <input
@@ -3782,23 +4742,17 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                     <button
                       onClick={async () => {
                         if (!cohostUsername.trim()) return
+                        const uname = cohostUsername.trim()
                         try {
-                          const res = await fetch('/api/live/cohost', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                              action: 'invite',
-                              sessionId: id,
-                              username: cohostUsername.trim(),
-                            }),
-                          })
-                          const j = await res.json().catch(() => ({}))
-                          if (!res.ok) throw new Error(j.error || 'Invite failed')
-                          setPanelMsg(`Co-host invite sent to @${cohostUsername.trim()}.`)
+                          await guestPost({ action: 'invite', username: uname })
+                          setPanelMsg(`Co-host invite sent to @${uname}.`)
                           setCohostUsername('')
                         } catch (e) {
-                          setPanelMsg(e instanceof Error ? e.message : 'Invite failed')
+                          setPanelMsg(
+                            e instanceof Error ? e.message : 'Invite failed'
+                          )
                         }
+                        void loadGuests()
                       }}
                       className="shrink-0 min-h-[44px] rounded-xl bg-primary px-4 py-2 text-sm font-bold text-white"
                     >
@@ -3981,6 +4935,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 </div>
               </div>
             )}
+            {/* Guests, moderator view: a moderator holding the
+                guests perm works the same requests and stage
+                lists; the policy picker stays the host's. */}
+            {!isHostMe && canManageGuests && (
+              <div id="panel-sec-guests" className="mt-5 scroll-mt-2">
+                <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
+                  Guests
+                  <HelpTip text="Guest requests for this live. Accepting puts the guest on stage at once; removing one ends their stage time at once." />
+                </p>
+                {guestListsJsx}
+              </div>
+            )}
             {panelMsg && <p className="mt-4 text-center text-sm font-medium text-white/55">{panelMsg}</p>}
           </div>
         </div>
@@ -4066,6 +5032,32 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
               Decline
             </button>
           </div>
+        </div>
+      )}
+
+      {/* On stage as a guest: my standing line, my mic switch,
+          and the way off the stage. Leaving unpublishes at once
+          and the route revokes the grant behind it. */}
+      {amGuest && (
+        <div className="absolute inset-x-3 bottom-24 z-30 flex items-center gap-2.5 rounded-2xl border border-white/10 bg-live-surface px-4 py-3 shadow-xl lg:mx-auto lg:max-w-md">
+          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-500" aria-hidden />
+          <p className="min-w-0 flex-1 text-sm font-semibold text-white">
+            You are live as a guest
+          </p>
+          <button
+            onClick={() => void toggleGuestMic()}
+            aria-label={guestMicMuted ? 'Unmute my microphone' : 'Mute my microphone'}
+            className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-2 text-sm font-semibold text-white"
+          >
+            {guestMicMuted ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+            {guestMicMuted ? 'Unmute' : 'Mute'}
+          </button>
+          <button
+            onClick={() => void leaveGuest()}
+            className="min-h-[44px] shrink-0 rounded-full bg-red-600 px-4 py-2 text-sm font-bold text-white"
+          >
+            Leave
+          </button>
         </div>
       )}
 
