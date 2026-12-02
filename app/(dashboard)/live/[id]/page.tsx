@@ -1134,7 +1134,7 @@ export default function StreamRoomPage() {
     // to paid connections only).
     const scan = scanForLeaks(body)
     if (!scan.clean) {
-      showChatError(`${leakWarning(scan.leaks)} Contact details stay in paid connections.`)
+      showChatError(`${leakWarning(scan.leaks)} Contact details are not allowed in live chat.`)
       return
     }
     // Gate check, then publish: chat is client-to-client data packets,

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
-import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck';
+import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
+import { LIVE_COPY } from '@/lib/live/copy';
 
 /**
  * POST /api/live/chat/check
@@ -61,10 +62,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Stream is not live' }, { status: 400 });
     }
 
-    // 1. Fence: contact leak scan.
-    const scan = scanForLeaks(text);
-    if (!scan.clean) {
-      return NextResponse.json({ error: leakWarning(scan.leaks) }, { status: 400 });
+    // 1. Fence: contact leak and solicitation scan (V2).
+    const scan = scanForLeaksV2(text);
+    if (scan.leaks.length > 0) {
+      return NextResponse.json(
+        { error: LIVE_COPY.contactBlocked },
+        { status: 400 }
+      );
+    }
+    if (scan.solicitation) {
+      return NextResponse.json(
+        { error: LIVE_COPY.solicitationBlocked },
+        { status: 400 }
+      );
     }
 
     // 2. Host blocked words for this stream.

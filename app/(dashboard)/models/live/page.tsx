@@ -491,7 +491,7 @@ export default function GoLivePage() {
               title: (profile?.display_name ?? 'A companion') + ' is live',
               body: access === 'fans'
                 ? 'Fans only: join her fan club to watch'
-                : priceNgn > 0 ? 'Join for N' + priceNgn.toLocaleString() : 'Join free now',
+                : priceNgn > 0 ? 'Join for ₦' + priceNgn.toLocaleString() : 'Join free now',
               link: '/live/' + session.id,
             }),
           })
@@ -819,7 +819,7 @@ export default function GoLivePage() {
             </div>
             {access === 'paid' && (
               <div>
-                <label className="mb-1 block text-sm font-medium text-charcoal">Join price (N)</label>
+                <label className="mb-1 block text-sm font-medium text-charcoal">Join price (₦)</label>
                 <input type="number" min={100} step={100} value={price} onChange={(e) => setPrice(e.target.value)}
                   placeholder="e.g. 2000" className="w-full rounded-2xl border border-neutral-200 px-4 py-3 text-base outline-none focus:border-primary md:text-sm" />
                 <p className="mt-1 text-xs text-neutral-400">Viewers pay once to join. Your fan club subscribers enter free.</p>

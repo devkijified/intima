@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
+import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
+import { LIVE_COPY } from '@/lib/live/copy';
 
 /**
  * POST /api/live/start
@@ -39,6 +41,25 @@ export async function POST(req: NextRequest) {
     }
 
     const { title, accessMode, priceNgn } = await req.json();
+    const cleanTitle =
+      typeof title === 'string' && title.trim()
+        ? title.trim().slice(0, 80)
+        : 'Live now';
+    // The title is public stream text, so the fence scan applies
+    // before anything is created.
+    const titleScan = scanForLeaksV2(cleanTitle);
+    if (titleScan.leaks.length > 0) {
+      return NextResponse.json(
+        { error: LIVE_COPY.contactBlocked },
+        { status: 400 }
+      );
+    }
+    if (titleScan.solicitation) {
+      return NextResponse.json(
+        { error: LIVE_COPY.solicitationBlocked },
+        { status: 400 }
+      );
+    }
     const rawPrice = Math.max(0, Math.round(Number(priceNgn ?? 0)) || 0);
     const mode =
       accessMode === 'public' || accessMode === 'paid' || accessMode === 'fans'
@@ -84,10 +105,7 @@ export async function POST(req: NextRequest) {
       .from('live_sessions')
       .insert({
         provider_id: user.id,
-        title:
-          typeof title === 'string' && title.trim()
-            ? title.trim().slice(0, 80)
-            : 'Live now',
+        title: cleanTitle,
         // Paid stays unlisted until the ticket is paid; public and
         // fans list openly (fans entry is gated by the token route).
         is_public: mode !== 'paid',

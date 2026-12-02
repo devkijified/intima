@@ -95,7 +95,7 @@ export async function POST(req: NextRequest) {
           session.access_mode === 'fans'
             ? `${session.title}. Fans only: join her fan club to watch.`
             : (session.price_ngn ?? 0) > 0
-              ? `${session.title}. Join for N${(session.price_ngn ?? 0).toLocaleString()}`
+              ? `${session.title}. Join for ₦${(session.price_ngn ?? 0).toLocaleString()}`
               : `${session.title}. Join free now`,
         link: `/live/${sessionId}`,
       });

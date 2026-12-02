@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck';
+import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
+import { LIVE_COPY } from '@/lib/live/copy';
 
 /**
  * POST /api/live/gift-menu
@@ -51,9 +52,18 @@ export async function POST(req: NextRequest) {
       if (!valid.has(slug) || typeof value !== 'string') continue;
       const line = value.trim().slice(0, MAX_LINE);
       if (!line) continue;
-      const scan = scanForLeaks(line);
-      if (!scan.clean) {
-        return NextResponse.json({ error: leakWarning(scan.leaks) }, { status: 400 });
+      const scan = scanForLeaksV2(line);
+      if (scan.leaks.length > 0) {
+        return NextResponse.json(
+          { error: LIVE_COPY.contactBlocked },
+          { status: 400 }
+        );
+      }
+      if (scan.solicitation) {
+        return NextResponse.json(
+          { error: LIVE_COPY.solicitationBlocked },
+          { status: 400 }
+        );
       }
       cleaned[slug] = line;
     }

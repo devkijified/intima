@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
-import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck';
+import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
+import { LIVE_COPY } from '@/lib/live/copy';
 
 /**
  * POST /api/live/moderate
@@ -155,9 +156,18 @@ export async function POST(req: NextRequest) {
         typeof body.pinnedText === 'string' ? body.pinnedText.trim().slice(0, 200) : '';
       if (text) {
         // The pin is public stream text, so the fence scan applies.
-        const scan = scanForLeaks(text);
-        if (!scan.clean) {
-          return NextResponse.json({ error: leakWarning(scan.leaks) }, { status: 400 });
+        const scan = scanForLeaksV2(text);
+        if (scan.leaks.length > 0) {
+          return NextResponse.json(
+            { error: LIVE_COPY.contactBlocked },
+            { status: 400 }
+          );
+        }
+        if (scan.solicitation) {
+          return NextResponse.json(
+            { error: LIVE_COPY.solicitationBlocked },
+            { status: 400 }
+          );
         }
       }
       const { error } = await service
