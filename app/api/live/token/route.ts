@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { AccessToken } from 'livekit-server-sdk';
+import { AccessToken, TrackSource } from 'livekit-server-sdk';
 import { createClient } from '@/lib/supabase/server';
+import { createClient as createServiceClient } from '@supabase/supabase-js';
+import { LIVE_COPY } from '@/lib/live/copy';
 
 /**
  * POST /api/live/token
- * Mints a LiveKit access token. Body: { sessionId, role: 'publisher' | 'viewer' }.
+ * Mints a LiveKit access token. Body: { sessionId, role: 'publisher' | 'viewer' | 'host' }.
  *
+ * - Host: the session's own host presenting from the room page.
+ *   Camera and microphone publish only, four hour token.
  * - Publisher: must own the live session and be a provider, or be an
  *   accepted co-host.
  * - Viewer: session must be live, then the access mode decides:
@@ -16,7 +20,9 @@ import { createClient } from '@/lib/supabase/server';
  *     paid connection, an effective fan club subscription with the
  *     host (fans enter free), OR be the host.
  *   - public: anyone signed in.
- * The API secret never leaves the server.
+ * A live_bans row for this host and caller (scope 'all', or scope
+ * 'session' for this session) refuses every role with the banned
+ * sentence. The API secret never leaves the server.
  */
 
 type ServerClient = ReturnType<typeof createClient>;
@@ -54,7 +60,7 @@ export async function POST(req: NextRequest) {
     }
 
     const { sessionId, role, preview } = await req.json();
-    if (!sessionId || !['publisher', 'viewer'].includes(role)) {
+    if (!sessionId || !['publisher', 'viewer', 'host'].includes(role)) {
       return NextResponse.json({ error: 'sessionId and role required' }, { status: 400 });
     }
     // A pre-join preview is still a viewer, and every gate below
@@ -75,7 +81,38 @@ export async function POST(req: NextRequest) {
     const roomName = session.livekit_room || `intima-live-${session.id}`;
     const isHost = session.provider_id === user.id;
 
-    if (role === 'publisher') {
+    // Ban check (migration 092): a host can bar a viewer from one
+    // session or from every live she runs. The ban rows are only
+    // readable by the host herself under RLS, so this reads with
+    // the service client. Fail open on any error: a broken ban
+    // lookup must never lock the whole audience out.
+    try {
+      const service = createServiceClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.SUPABASE_SERVICE_ROLE_KEY!
+      );
+      const { data: bans, error: banError } = await service
+        .from('live_bans')
+        .select('id')
+        .eq('host_id', session.provider_id)
+        .eq('user_id', user.id)
+        .or(`scope.eq.all,and(scope.eq.session,session_id.eq.${sessionId})`)
+        .limit(1);
+      if (!banError && bans && bans.length > 0) {
+        return NextResponse.json({ error: LIVE_COPY.banned }, { status: 403 });
+      }
+    } catch (e) {
+      console.error('[live/token] ban check failed, allowing mint', e);
+    }
+
+    if (role === 'host') {
+      // Presenting from the room page is the host's alone: no
+      // access mode gate ever stands between a host and her own
+      // room.
+      if (!isHost) {
+        return NextResponse.json({ error: 'Only the host can present this live' }, { status: 403 });
+      }
+    } else if (role === 'publisher') {
       if (!isHost) {
         // An accepted co-host may publish into the host's room.
         const { data: cohost } = await supabase
@@ -152,6 +189,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const isHostToken = role === 'host';
     const at = new AccessToken(
       process.env.LIVEKIT_API_KEY!,
       process.env.LIVEKIT_API_SECRET!,
@@ -162,16 +200,24 @@ export async function POST(req: NextRequest) {
         // watching the shop window, not in the room yet.
         identity: isPreview ? `${user.id}#preview` : user.id,
         name: user.id.slice(0, 8),
-        ttl: role === 'publisher' ? '4h' : isPreview ? '30m' : '2h',
+        ttl: isHostToken || role === 'publisher' ? '4h' : isPreview ? '30m' : '2h',
       }
     );
     if (isPreview) at.metadata = JSON.stringify({ preview: true });
     at.addGrant({
       roomJoin: true,
       room: roomName,
-      canPublish: role === 'publisher',
+      canPublish: isHostToken || role === 'publisher',
       canSubscribe: true,
+      // Wave 3: server relay lands, then canPublishData goes false.
+      // Chat and likes still ride the client data path until then,
+      // so viewers keep data publish in this wave.
       canPublishData: !isPreview,
+      // The host presents with camera and microphone only: no
+      // screen share source on a phone-first stage.
+      ...(isHostToken
+        ? { canPublishSources: [TrackSource.CAMERA, TrackSource.MICROPHONE] }
+        : {}),
     });
 
     return NextResponse.json({

@@ -15,11 +15,14 @@ import GiftObjectIcon from '@/components/live/GiftObjectIcon'
 import type { GiftCatalogItem, GiftFxEvent } from '@/components/live/giftTypes'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Room, RoomEvent, Track, RemoteTrack, RemoteParticipant, VideoQuality, VideoPresets, createLocalVideoTrack, createLocalAudioTrack, type RemoteTrackPublication, type TrackPublishOptions, type TrackPublication, type Participant } from 'livekit-client'
+import { Room, RoomEvent, Track, RemoteTrack, RemoteParticipant, VideoQuality, VideoPresets, ConnectionQuality, DisconnectReason, createLocalVideoTrack, createLocalAudioTrack, type LocalVideoTrack, type LocalAudioTrack, type RemoteTrackPublication, type TrackPublishOptions, type TrackPublication, type Participant } from 'livekit-client'
 import { createClient } from '@/lib/supabase/client'
 import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
+import { LIVE_COPY } from '@/lib/live/copy'
+import { useLiveRoom, ReconnectLoop, noteStageGesture, soundRemembered, stageGestureSeen } from '@/lib/live/useLiveRoom'
+import { takeHandoffTracks } from '@/lib/live/mediaHandoff'
 import { ChevronUp, Crown, Eye, Gift, Heart, Lock, Radio, Send, Settings, ShareForward, X,
-  PictureInPicture2, Smartphone, Smile } from '@/lib/icons'
+  PictureInPicture2, Smartphone, Smile, Mic, MicOff, RefreshCw, Video, Volume2, XCircle } from '@/lib/icons'
 import EmojiPicker from '@/components/chat/EmojiPicker'
 import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
 
@@ -129,7 +132,8 @@ export default function StreamRoomPage() {
     }
   }, [id])
 
-  const [phase, setPhase] = useState<'loading' | 'live' | 'ended' | 'unauthorized' | 'paid' | 'fansonly' | 'elsewhere'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'live' | 'ended' | 'unauthorized' | 'paid' | 'fansonly' | 'elsewhere' | 'hostelsewhere' | 'notice'>('loading')
+  const [noticeText, setNoticeText] = useState('')
   const [stream, setStream] = useState<Stream | null>(null)
   const [paidPrice, setPaidPrice] = useState(0)
   const [showConnectModal, setShowConnectModal] = useState(false)
@@ -141,6 +145,33 @@ export default function StreamRoomPage() {
     () => typeof document !== 'undefined' && 'pictureInPictureEnabled' in document
   )
   const roomRef = useRef<Room | null>(null)
+  // Sound, reconnect and host-presenting machinery (lib/live/useLiveRoom).
+  const { audioBoxRef, audioBlocked, setAudioBlocked, attachAudio, detachAudio, unlockAudio } = useLiveRoom()
+  const myIdRef = useRef<string | null>(null)
+  // Which connection this page currently holds: the retry loop
+  // re-mints with the same role, and never runs for a co-host
+  // connection (that path re-publishes on its own terms).
+  const myRoleRef = useRef<'viewer' | 'host' | 'cohost'>('viewer')
+  // True once leaving is deliberate (unmount, takeover, End): a
+  // disconnect that follows is not a drop and must not retry.
+  const leavingRef = useRef(false)
+  const reconnectLoopRef = useRef<ReconnectLoop | null>(null)
+  const performReconnectRef = useRef<(() => Promise<boolean>) | null>(null)
+  const [reconnecting, setReconnecting] = useState(false)
+  const [weakConn, setWeakConn] = useState(false)
+  const [connFailed, setConnFailed] = useState(false)
+  const [connErrorFlash, setConnErrorFlash] = useState(false)
+  const connErrorTimerRef = useRef<number | null>(null)
+  // Host presenting from this page: her published tracks, and the
+  // states her dock and notices render from.
+  const hostCamRef = useRef<LocalVideoTrack | null>(null)
+  const hostMicRef = useRef<LocalAudioTrack | null>(null)
+  const hostFacingRef = useRef<'user' | 'environment'>('user')
+  const [needsCamera, setNeedsCamera] = useState(false)
+  const [hostCamBusy, setHostCamBusy] = useState(false)
+  const [hostMuted, setHostMuted] = useState(false)
+  const [hostMicBlocked, setHostMicBlocked] = useState(false)
+  const [endingStream, setEndingStream] = useState(false)
   const lastTapRef = useRef(0)
   const heartIdRef = useRef(0)
 
@@ -325,6 +356,16 @@ export default function StreamRoomPage() {
       body: JSON.stringify({ sessionId: id, action: 'end' }),
     }).catch(() => { /* the stamp stays; the next resync retries */ })
   })
+
+  // Host self-preview: her published camera attaches to the stage
+  // video element once the live tree renders (during boot the
+  // element does not exist yet). Viewers never take this path:
+  // hostCamRef is only set when presenting from this page.
+  useEffect(() => {
+    if (phase === 'live' && videoRef.current && hostCamRef.current) {
+      hostCamRef.current.attach(videoRef.current)
+    }
+  }, [phase])
 
   // Audience sheet (top gifters + watching now) and TikTok-style join
   // chips: the room announces arrivals instead of silently counting.
@@ -713,6 +754,8 @@ export default function StreamRoomPage() {
         const from = (payload as { from?: string } | null)?.from
         if (from && from !== clientIdRef.current && watchingNowRef.current) {
           watchingNowRef.current = false
+          leavingRef.current = true
+          reconnectLoopRef.current?.stop()
           roomRef.current?.disconnect()
           roomRef.current = null
           void ch.track({ client_id: clientIdRef.current, watching: false })
@@ -744,12 +787,286 @@ export default function StreamRoomPage() {
     setBootNonce((n) => n + 1)
   }, [])
 
+  /* --------------------- room events, reconnect, host --------------------- */
+
+  // One retry ladder per page, built lazily: the attempt itself
+  // is performReconnect (via ref, so the loop never captures a
+  // stale closure), and giving up swaps the reconnecting banner
+  // for the tappable could-not-reconnect one.
+  const ensureReconnectLoop = useCallback((): ReconnectLoop => {
+    if (!reconnectLoopRef.current) {
+      reconnectLoopRef.current = new ReconnectLoop(
+        () => (performReconnectRef.current ? performReconnectRef.current() : Promise.resolve(false)),
+        () => {
+          setReconnecting(false)
+          setConnFailed(true)
+        }
+      )
+    }
+    return reconnectLoopRef.current
+  }, [])
+
+  const restartReconnect = useCallback(() => {
+    setConnFailed(false)
+    setReconnecting(true)
+    ensureReconnectLoop().restart()
+  }, [ensureReconnectLoop])
+
+  // Every handler a room connection needs, wired the same way for
+  // the first connect, a reconnect, and the co-host swap: track
+  // routing (stage, tiles, audio), the away state, data packets,
+  // sound state, connection health, and the drop retry.
+  const wireRoomEvents = useCallback(
+    (room: Room) => {
+      const updateViewers = () => {
+        setViewerCount(countRealIdentities(room.remoteParticipants.keys()) + 1)
+        void syncAudience(room)
+      }
+      const selfIsHost = () => !!myIdRef.current && myIdRef.current === hostIdRef.current
+
+      room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
+        attachRemoteVideo(track, participant?.identity)
+        noteHostVideoPub(track, pub, participant?.identity)
+        if (track.kind === Track.Kind.Audio) attachAudio(track)
+        if (participant && participant.identity === hostIdRef.current && track.kind === Track.Kind.Video) {
+          setHostAway(null)
+        }
+      })
+      room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, _pub: unknown, participant: RemoteParticipant) => {
+        if (track.kind === Track.Kind.Audio) detachAudio(track)
+        if (participant && participant.identity !== hostIdRef.current) {
+          detachTile(participant.identity)
+        } else if (!selfIsHost()) {
+          hostVideoPubRef.current = null
+          setHostAway(room.remoteParticipants.has(hostIdRef.current ?? '') ? 'camoff' : 'away')
+        }
+      })
+      room.on(RoomEvent.TrackMuted, (pub: TrackPublication, participant: Participant) => {
+        if (participant.identity === hostIdRef.current && pub.kind === Track.Kind.Video) {
+          setHostAway((a) => (a === 'away' ? a : 'camoff'))
+        }
+      })
+      room.on(RoomEvent.TrackUnmuted, (pub: TrackPublication, participant: Participant) => {
+        if (participant.identity === hostIdRef.current && pub.kind === Track.Kind.Video) {
+          setHostAway(null)
+        }
+      })
+      room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
+        updateViewers()
+        if (participant && participant.identity === hostIdRef.current) setHostAway(null)
+        if (participant) void pushJoin(participant.identity)
+      })
+      room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
+        updateViewers()
+        if (participant && participant.identity !== hostIdRef.current) {
+          detachTile(participant.identity)
+        } else if (participant && !selfIsHost()) {
+          setHostAway('away')
+        }
+      })
+      room.on(RoomEvent.DataReceived, handleDataPacket)
+
+      // Sound state: the browser may hold audio until a gesture.
+      // This event carries the truth either way, so the Tap to
+      // hear pill shows exactly while playback is blocked.
+      room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        setAudioBlocked(!room.canPlaybackAudio)
+      })
+      room.on(RoomEvent.Reconnecting, () => {
+        if (roomRef.current !== room) return
+        setReconnecting(true)
+      })
+      room.on(RoomEvent.Reconnected, () => {
+        if (roomRef.current !== room) return
+        setReconnecting(false)
+        setWeakConn(false)
+      })
+      room.on(RoomEvent.ConnectionQualityChanged, (quality: ConnectionQuality, participant: Participant) => {
+        if (roomRef.current !== room) return
+        if (participant !== room.localParticipant) return
+        if (quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost) {
+          setWeakConn(true)
+        } else if (quality === ConnectionQuality.Excellent || quality === ConnectionQuality.Good) {
+          setWeakConn(false)
+        }
+      })
+      room.on(RoomEvent.MediaDevicesError, () => {
+        if (roomRef.current !== room) return
+        setConnErrorFlash(true)
+        if (connErrorTimerRef.current) window.clearTimeout(connErrorTimerRef.current)
+        connErrorTimerRef.current = window.setTimeout(() => setConnErrorFlash(false), 4000)
+      })
+      room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
+        // Stale rooms (a swap or a reboot already replaced this
+        // one) and deliberate leaves are not drops.
+        if (roomRef.current !== room) return
+        if (leavingRef.current) return
+        if (reason === DisconnectReason.ROOM_DELETED || reason === DisconnectReason.PARTICIPANT_REMOVED) {
+          setPhase('ended')
+          return
+        }
+        // The retry loop belongs to the main viewer and host
+        // connections; a co-host connection is left to the
+        // LiveKit client's own reconnect for this wave.
+        if (myRoleRef.current === 'cohost') return
+        setReconnecting(true)
+        ensureReconnectLoop().start()
+      })
+    },
+    [attachRemoteVideo, noteHostVideoPub, detachTile, syncAudience, pushJoin, handleDataPacket, attachAudio, detachAudio, setAudioBlocked, ensureReconnectLoop]
+  )
+
+  // Attach everything already published when a connection lands:
+  // host stage, co-host tiles, and the audio that makes it heard.
+  const sweepRemoteTracks = useCallback(
+    (room: Room) => {
+      room.remoteParticipants.forEach((p) => {
+        p.trackPublications.forEach((pub) => {
+          if (pub.track) {
+            attachRemoteVideo(pub.track as RemoteTrack, p.identity)
+            noteHostVideoPub(pub.track as RemoteTrack, pub as RemoteTrackPublication, p.identity)
+            if (pub.track.kind === Track.Kind.Audio) attachAudio(pub.track as RemoteTrack)
+          }
+        })
+      })
+    },
+    [attachRemoteVideo, noteHostVideoPub, attachAudio]
+  )
+
+  // Presenting, first connect: publish the tracks the studio
+  // handed off. No handoff (the preview never ran) leaves the
+  // pinned Turn on camera button to ask inside its own tap.
+  const publishHostTracks = useCallback(async (room: Room, sessionId: string) => {
+    const handoff = takeHandoffTracks()
+    if (!handoff) {
+      setNeedsCamera(true)
+      return
+    }
+    hostCamRef.current = handoff.cam
+    hostMicRef.current = handoff.mic
+    hostFacingRef.current =
+      handoff.cam.mediaStreamTrack.getSettings().facingMode === 'environment' ? 'environment' : 'user'
+    try {
+      await room.localParticipant.publishTrack(handoff.cam, CAMERA_PUBLISH_OPTIONS)
+      if (handoff.mic) await room.localParticipant.publishTrack(handoff.mic)
+    } catch {
+      hostCamRef.current = null
+      hostMicRef.current = null
+      setNeedsCamera(true)
+      return
+    }
+    setNeedsCamera(false)
+    setHostMicBlocked(!handoff.mic)
+    setHostMuted(false)
+    if (videoRef.current) handoff.cam.attach(videoRef.current)
+    // A (re)connecting host clears any away countdown a previous
+    // drop started: the stamp lives on the session.
+    void fetch('/api/live/away', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, action: 'clear' }),
+    }).catch(() => {})
+  }, [])
+
+  // Presenting, reconnect: the published tracks died with the old
+  // room. Re-publish them when their media is still live; when the
+  // drop killed the camera itself, hand the choice back to the
+  // Turn on camera button instead of publishing a dead track.
+  const republishHost = useCallback(async (room: Room, sessionId: string) => {
+    const cam = hostCamRef.current
+    if (!cam) return
+    if (cam.mediaStreamTrack.readyState !== 'live') {
+      hostCamRef.current = null
+      hostMicRef.current = null
+      setNeedsCamera(true)
+      return
+    }
+    const mic = hostMicRef.current
+    try {
+      await room.localParticipant.publishTrack(cam, CAMERA_PUBLISH_OPTIONS)
+      if (mic && mic.mediaStreamTrack.readyState === 'live') {
+        await room.localParticipant.publishTrack(mic)
+      }
+    } catch {
+      setNeedsCamera(true)
+      return
+    }
+    if (videoRef.current) cam.attach(videoRef.current)
+    void fetch('/api/live/away', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, action: 'clear' }),
+    }).catch(() => {})
+  }, [])
+
+  // One reconnect attempt for the retry loop: re-mint the token
+  // with the same role this page connected with, connect a fresh
+  // room, re-attach the room, and (for the host) re-publish.
+  const performReconnect = useCallback(async (): Promise<boolean> => {
+    if (leavingRef.current) return false
+    const role = myRoleRef.current
+    if (role === 'cohost') return false
+    let tokenRes: Response
+    try {
+      tokenRes = await fetch('/api/live/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: id, role }),
+      })
+    } catch {
+      return false
+    }
+    if (!tokenRes.ok) return false
+    const { token, url } = (await tokenRes.json()) as { token: string; url: string }
+    const room = new Room({ adaptiveStream: true, dynacast: true })
+    wireRoomEvents(room)
+    roomRef.current = room
+    try {
+      await room.connect(url, token)
+    } catch {
+      if (roomRef.current === room) roomRef.current = null
+      return false
+    }
+    if (leavingRef.current) {
+      room.disconnect()
+      if (roomRef.current === room) roomRef.current = null
+      return false
+    }
+    sweepRemoteTracks(room)
+    setViewerCount(countRealIdentities(room.remoteParticipants.keys()) + 1)
+    void syncAudience(room)
+    if (role === 'host') {
+      await republishHost(room, id)
+    } else {
+      // The host may have left while this screen was away.
+      const hostP = room.remoteParticipants.get(hostIdRef.current ?? '')
+      if (!hostP) setHostAway('away')
+      else {
+        const vids = [...hostP.videoTrackPublications.values()]
+        if (vids.length === 0 || vids.every((v) => !v.track || v.isMuted)) setHostAway('camoff')
+        else setHostAway(null)
+      }
+    }
+    if (soundRemembered() || stageGestureSeen()) void unlockAudio(room)
+    setReconnecting(false)
+    setConnFailed(false)
+    return true
+  }, [id, wireRoomEvents, sweepRemoteTracks, syncAudience, republishHost, unlockAudio])
+  performReconnectRef.current = performReconnect
+
   /* ------------------------------ connect --------------------------------- */
 
   useEffect(() => {
     let cancelled = false
 
     async function boot() {
+      // A fresh boot is a fresh start: an earlier decision to
+      // leave (unmount, takeover, End) no longer applies, and no
+      // retry ladder from a previous room may still be running.
+      leavingRef.current = false
+      reconnectLoopRef.current?.stop()
+      setConnFailed(false)
+      setReconnecting(false)
       // 1. Load stream + session user.
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) {
@@ -757,6 +1074,7 @@ export default function StreamRoomPage() {
         return
       }
       setMyId(user.id)
+      myIdRef.current = user.id
       setMyName(
         (user.user_metadata?.display_name as string | undefined) ??
           user.email?.split('@')[0] ??
@@ -776,6 +1094,13 @@ export default function StreamRoomPage() {
       }
       setHostId(session.provider_id)
       hostIdRef.current = session.provider_id
+      // Presenting from this page takes the host path only when
+      // the URL asks for it (?host=1, set by the studio) AND the
+      // signed-in user is the session's host. Anyone else landing
+      // on that link simply watches, like any other viewer.
+      const wantsHost = new URLSearchParams(window.location.search).get('host') === '1'
+      const amHost = wantsHost && user.id === session.provider_id
+      myRoleRef.current = amHost ? 'host' : 'viewer'
       setPinnedText(session.pinned_text ?? null)
       setPinDraft(session.pinned_text ?? '')
       setSlowSel(session.slow_mode_seconds ?? 0)
@@ -831,17 +1156,20 @@ export default function StreamRoomPage() {
         if (cancelled) return
       }
       if (viewGateRef.current === 'blocked') {
-        setPhase('elsewhere')
+        // One screen per account. For the host there is no
+        // takeover: the first stream is never evicted, she ends
+        // it there or closes that screen and presents from here.
+        setPhase(amHost ? 'hostelsewhere' : 'elsewhere')
         return
       }
 
-      // 2. Mint the viewer token.
+      // 2. Mint the token (the host token when presenting).
       let tokenRes: Response
       try {
         tokenRes = await fetch('/api/live/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: id, role: 'viewer' }),
+          body: JSON.stringify({ sessionId: id, role: amHost ? 'host' : 'viewer' }),
         })
       } catch {
         if (!cancelled) setPhase('ended')
@@ -868,6 +1196,11 @@ export default function StreamRoomPage() {
           setPhase('fansonly')
           return
         }
+        if (j.error === LIVE_COPY.banned) {
+          setNoticeText(LIVE_COPY.banned)
+          setPhase('notice')
+          return
+        }
         setPhase('ended')
         return
       }
@@ -880,52 +1213,7 @@ export default function StreamRoomPage() {
       // 3. Connect to the LiveKit room.
       const room = new Room({ adaptiveStream: true, dynacast: true })
       roomRef.current = room
-
-      const updateViewers = () => {
-        // Host + every remote participant currently in the room.
-        setViewerCount(countRealIdentities(room.remoteParticipants.keys()) + 1)
-        void syncAudience(room)
-      }
-
-      room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
-        attachRemoteVideo(track, participant?.identity)
-        noteHostVideoPub(track, pub, participant?.identity)
-        if (participant && participant.identity === session.provider_id && track.kind === Track.Kind.Video) {
-          setHostAway(null)
-        }
-      })
-      room.on(RoomEvent.TrackUnsubscribed, (_track: RemoteTrack, _pub: unknown, participant: RemoteParticipant) => {
-        if (participant && participant.identity !== session.provider_id) {
-          detachTile(participant.identity)
-        } else {
-          hostVideoPubRef.current = null
-          setHostAway(room.remoteParticipants.has(session.provider_id) ? 'camoff' : 'away')
-        }
-      })
-      room.on(RoomEvent.TrackMuted, (pub: TrackPublication, participant: Participant) => {
-        if (participant.identity === session.provider_id && pub.kind === Track.Kind.Video) {
-          setHostAway((a) => (a === 'away' ? a : 'camoff'))
-        }
-      })
-      room.on(RoomEvent.TrackUnmuted, (pub: TrackPublication, participant: Participant) => {
-        if (participant.identity === session.provider_id && pub.kind === Track.Kind.Video) {
-          setHostAway(null)
-        }
-      })
-      room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
-        updateViewers()
-        if (participant && participant.identity === session.provider_id) setHostAway(null)
-        if (participant) void pushJoin(participant.identity)
-      })
-      room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
-        updateViewers()
-        if (participant && participant.identity !== session.provider_id) {
-          detachTile(participant.identity)
-        } else if (participant) {
-          setHostAway('away')
-        }
-      })
-      room.on(RoomEvent.DataReceived, handleDataPacket)
+      wireRoomEvents(room)
 
       try {
         await room.connect(url, token)
@@ -939,18 +1227,13 @@ export default function StreamRoomPage() {
       }
 
       // Attach any already-published tracks (host stage, co-host tiles).
-      room.remoteParticipants.forEach((p) => {
-        p.trackPublications.forEach((pub) => {
-          if (pub.track) {
-            attachRemoteVideo(pub.track as RemoteTrack, p.identity)
-            noteHostVideoPub(pub.track as RemoteTrack, pub as RemoteTrackPublication, p.identity)
-          }
-        })
-      })
-      updateViewers()
+      sweepRemoteTracks(room)
+      setViewerCount(countRealIdentities(room.remoteParticipants.keys()) + 1)
+      void syncAudience(room)
       // Initial away state: the stream row is live but the host may
-      // not be in the room (app closed, connection dropped).
-      {
+      // not be in the room (app closed, connection dropped). The
+      // host herself never sees an away state for her own room.
+      if (!amHost) {
         const hostP = room.remoteParticipants.get(session.provider_id)
         if (!hostP) setHostAway('away')
         else {
@@ -958,8 +1241,23 @@ export default function StreamRoomPage() {
           if (vids.length === 0 || vids.every((v) => !v.track || v.isMuted)) setHostAway('camoff')
         }
       }
+      // Presenting: publish the tracks the studio handed off, or
+      // leave the pinned Turn on camera button to ask in its tap.
+      if (amHost) {
+        await publishHostTracks(room, id)
+        if (cancelled) {
+          room.disconnect()
+          return
+        }
+      }
       watchingNowRef.current = true
       setPhase('live')
+      // Sound: a remembered unlock or a gesture already made on
+      // the stage starts audio right away; the pill covers any
+      // refusal the browser still makes.
+      if (soundRemembered() || stageGestureSeen()) {
+        void unlockAudio(room)
+      }
 
       // 4. Gift catalog + coin balance (independent of the room).
       // The full catalog loads (retired gifts included) so realtime
@@ -1086,6 +1384,8 @@ export default function StreamRoomPage() {
 
     return () => {
       cancelled = true
+      leavingRef.current = true
+      reconnectLoopRef.current?.stop()
       cleanupRealtime?.()
       roomRef.current?.disconnect()
       roomRef.current = null
@@ -1187,6 +1487,127 @@ export default function StreamRoomPage() {
     [id]
   )
 
+  /* --------------------------- host presenting --------------------------- */
+
+  // No handoff from the studio (the preview never ran): the
+  // camera and microphone are created inside this tap, which is
+  // what iOS Safari requires, and published straight away. A
+  // blocked microphone presents silent, with the notice, instead
+  // of not presenting at all.
+  const hostTurnOnCamera = useCallback(async () => {
+    const room = roomRef.current
+    if (!room || room.state !== 'connected' || hostCamBusy) return
+    setHostCamBusy(true)
+    try {
+      const cam = await createLocalVideoTrack({ facingMode: 'user' })
+      let mic: LocalAudioTrack | null = null
+      try {
+        mic = await createLocalAudioTrack()
+      } catch {
+        mic = null
+      }
+      await room.localParticipant.publishTrack(cam, CAMERA_PUBLISH_OPTIONS)
+      if (mic) await room.localParticipant.publishTrack(mic)
+      hostCamRef.current = cam
+      hostMicRef.current = mic
+      hostFacingRef.current = 'user'
+      if (videoRef.current) cam.attach(videoRef.current)
+      setNeedsCamera(false)
+      setHostMicBlocked(!mic)
+      setHostMuted(false)
+      void fetch('/api/live/away', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: id, action: 'clear' }),
+      }).catch(() => {})
+    } catch {
+      showChatError('Your camera could not start. Allow camera access for this site, then try again.')
+    } finally {
+      setHostCamBusy(false)
+    }
+  }, [hostCamBusy, id, showChatError])
+
+  const hostToggleMute = useCallback(async () => {
+    const mic = hostMicRef.current
+    if (!mic) return
+    const next = !hostMuted
+    try {
+      if (next) await mic.mute()
+      else await mic.unmute()
+      setHostMuted(next)
+    } catch {
+      /* the button keeps the state the track actually has */
+    }
+  }, [hostMuted])
+
+  // Went live without a microphone (it was blocked at start). One
+  // tap asks again: if the blocker cleared (call ended, permission
+  // fixed), the mic publishes into the running stream.
+  const hostRetryMic = useCallback(async () => {
+    const room = roomRef.current
+    if (!room || room.state !== 'connected') return
+    try {
+      const mic = await createLocalAudioTrack()
+      await room.localParticipant.publishTrack(mic)
+      hostMicRef.current = mic
+      setHostMicBlocked(false)
+      setHostMuted(false)
+    } catch {
+      /* still blocked; the notice stays up */
+    }
+  }, [])
+
+  const hostFlipCamera = useCallback(async () => {
+    // Simplest reliable flip: restart the video track with the other facing mode.
+    const room = roomRef.current
+    const current = hostCamRef.current
+    if (!room || !current) return
+    const next = hostFacingRef.current === 'user' ? 'environment' : 'user'
+    try {
+      const fresh = await createLocalVideoTrack({ facingMode: next })
+      await room.localParticipant.unpublishTrack(current)
+      await room.localParticipant.publishTrack(fresh, CAMERA_PUBLISH_OPTIONS)
+      current.stop()
+      hostCamRef.current = fresh
+      hostFacingRef.current = next
+      if (videoRef.current) fresh.attach(videoRef.current)
+    } catch {
+      /* keep the current camera */
+    }
+  }, [])
+
+  // End: the same flow the studio used to run. The session row
+  // flips to ended (with one retry: an unchecked update used to
+  // leave ended streams showing LIVE), then the room drops and
+  // the tracks stop, and she lands on the ended summary. Full
+  // server-side room teardown arrives in the next wave.
+  const hostEndStream = useCallback(async () => {
+    if (endingStream) return
+    setEndingStream(true)
+    leavingRef.current = true
+    reconnectLoopRef.current?.stop()
+    try {
+      const { error } = await supabase
+        .from('live_sessions')
+        .update({ status: 'ended', ended_at: new Date().toISOString() })
+        .eq('id', id)
+      if (error) {
+        await new Promise((r) => setTimeout(r, 1000))
+        await supabase
+          .from('live_sessions')
+          .update({ status: 'ended', ended_at: new Date().toISOString() })
+          .eq('id', id)
+      }
+    } catch {
+      /* retried above; leaving the room must never trap the host */
+    }
+    roomRef.current?.disconnect()
+    roomRef.current = null
+    hostCamRef.current?.stop()
+    hostMicRef.current?.stop()
+    router.push(`/models/live/ended?id=${id}`)
+  }, [endingStream, id, router, supabase])
+
   const fetchPk = useCallback(async () => {
     try {
       const res = await fetch(`/api/live/pk?sessionId=${id}`)
@@ -1267,35 +1688,21 @@ export default function StreamRoomPage() {
       if (!tokRes.ok) throw new Error('token failed')
       const { token, url } = (await tokRes.json()) as { token: string; url: string }
 
+      // The swap is deliberate: the viewer room's disconnect must
+      // not read as a drop worth retrying, and the retry loop
+      // never re-mints for a co-host connection.
+      myRoleRef.current = 'cohost'
+      leavingRef.current = true
       roomRef.current?.disconnect()
       tileElsRef.current.forEach((el) => el.remove())
       tileElsRef.current.clear()
 
       const room = new Room({ adaptiveStream: true, dynacast: true })
       roomRef.current = room
-      room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
-        attachRemoteVideo(track, participant?.identity)
-        noteHostVideoPub(track, pub, participant?.identity)
-      })
-      room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
-        setViewerCount(countRealIdentities(room.remoteParticipants.keys()) + 1)
-        if (participant && participant.identity !== hostIdRef.current) detachTile(participant.identity)
-      })
-      room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
-        setViewerCount(countRealIdentities(room.remoteParticipants.keys()) + 1)
-        void syncAudience(room)
-        void pushJoin(participant?.identity)
-      })
-      room.on(RoomEvent.DataReceived, handleDataPacket)
+      wireRoomEvents(room)
       await room.connect(url, token)
-      room.remoteParticipants.forEach((p) => {
-        p.trackPublications.forEach((pub) => {
-          if (pub.track) {
-            attachRemoteVideo(pub.track as RemoteTrack, p.identity)
-            noteHostVideoPub(pub.track as RemoteTrack, pub as RemoteTrackPublication, p.identity)
-          }
-        })
-      })
+      leavingRef.current = false
+      sweepRemoteTracks(room)
       setViewerCount(countRealIdentities(room.remoteParticipants.keys()) + 1)
 
       const cam = await createLocalVideoTrack({ facingMode: 'user' })
@@ -1319,7 +1726,7 @@ export default function StreamRoomPage() {
     } finally {
       setCohostBusy(false)
     }
-  }, [id, cohostBusy, attachRemoteVideo, detachTile, handleDataPacket, showChatError, noteHostVideoPub])
+  }, [id, cohostBusy, showChatError, wireRoomEvents, sweepRemoteTracks])
 
   const declineCohost = useCallback(async () => {
     try {
@@ -1616,6 +2023,45 @@ export default function StreamRoomPage() {
     )
   }
 
+  if (phase === 'hostelsewhere') {
+    return (
+      <div className="flex h-[calc(100dvh-4rem)] items-center justify-center bg-charcoal px-6">
+        <div className="w-full max-w-sm text-center">
+          <Smartphone className="mx-auto h-12 w-12 text-white/25" />
+          <h1 className="mt-4 font-display text-2xl font-semibold text-white">
+            You are already live on another screen
+          </h1>
+          <p className="mt-2 text-sm text-white/60">
+            End the live there, or close that screen, to present from here.
+          </p>
+          <Link
+            href="/live"
+            className="mt-6 inline-flex min-h-[44px] items-center justify-center rounded-full bg-primary px-6 py-2.5 text-sm font-semibold text-white"
+          >
+            Back to live
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  if (phase === 'notice') {
+    return (
+      <div className="flex h-[calc(100dvh-4rem)] items-center justify-center bg-charcoal px-6">
+        <div className="w-full max-w-sm text-center">
+          <Radio className="mx-auto h-12 w-12 text-white/25" />
+          <p className="mt-4 text-base font-semibold text-white">{noticeText}</p>
+          <Link
+            href="/live"
+            className="mt-6 inline-flex min-h-[44px] items-center justify-center rounded-full bg-primary px-6 py-2.5 text-sm font-semibold text-white"
+          >
+            Back to live
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
   if (phase === 'paid') {
     return (
       <>
@@ -1760,7 +2206,18 @@ export default function StreamRoomPage() {
 
       {/* Centre column: the stage, with the gift bar under it */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <div ref={stageRef} className="relative min-w-0 flex-1 overflow-hidden">
+        <div
+          ref={stageRef}
+          className="relative min-w-0 flex-1 overflow-hidden [touch-action:manipulation]"
+          onPointerDown={() => {
+            // First touch on the stage is the gesture the browser
+            // wants before sound: remember it and try to unlock
+            // audio with it, so hearing the host takes no extra tap.
+            noteStageGesture()
+            const room = roomRef.current
+            if (room) void unlockAudio(room)
+          }}
+        >
       {/* Video layer */}
       <video
         ref={videoRef}
@@ -1770,6 +2227,9 @@ export default function StreamRoomPage() {
         onClick={handleVideoTap}
         className="absolute inset-0 h-full w-full cursor-pointer object-cover"
       />
+      {/* Remote audio elements live here (hidden): the sound of
+          the room, attached per track by the audio plumbing. */}
+      <div ref={audioBoxRef} aria-hidden className="hidden" />
       {/* Readability gradients */}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/60 to-transparent" />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
@@ -1886,6 +2346,124 @@ export default function StreamRoomPage() {
 
       {/* Co-host tiles: extra publishers render here, host stays on stage */}
       <div ref={tilesRef} className="absolute right-3 top-24 z-10 flex flex-col gap-2" />
+
+      {/* Connection banner: one slim line at the top of the stage
+          for the state of this screen's own connection. A failed
+          reconnect is a button: tapping restarts the retry ladder. */}
+      {(connFailed || reconnecting || connErrorFlash || weakConn) && (
+        <div className="absolute inset-x-0 top-[4.5rem] z-30 flex justify-center px-4">
+          {connFailed ? (
+            <button
+              onClick={restartReconnect}
+              className="flex min-h-[44px] items-center rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white shadow-lg active:scale-95"
+            >
+              {LIVE_COPY.cannotReconnect}
+            </button>
+          ) : reconnecting ? (
+            <span className="flex items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-sm font-medium text-white backdrop-blur-sm">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-gold" />
+              {LIVE_COPY.reconnecting}
+            </span>
+          ) : connErrorFlash ? (
+            <span className="rounded-full bg-black/70 px-4 py-2 text-sm font-medium text-white backdrop-blur-sm">
+              {LIVE_COPY.genericFailure}
+            </span>
+          ) : (
+            <span className="rounded-full bg-black/60 px-3 py-1.5 text-xs font-medium text-white/85 backdrop-blur-sm">
+              {LIVE_COPY.weakConnection}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Tap to hear: shown only while the browser holds the
+          room's sound. One tap starts audio and hides it. */}
+      {audioBlocked && (
+        <div className="absolute inset-x-0 top-36 z-30 flex justify-center px-4">
+          <button
+            onClick={() => {
+              const room = roomRef.current
+              if (room) void unlockAudio(room)
+            }}
+            className="flex min-h-[44px] items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-primary/40 active:scale-95"
+          >
+            <Volume2 className="h-4 w-4" />
+            {LIVE_COPY.tapToHear}
+          </button>
+        </div>
+      )}
+
+      {/* Host, camera not started yet: she is live and in the
+          room, and this tap is what asks for her camera. */}
+      {isHostMe && needsCamera && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/60 px-8 text-center">
+          <p className="max-w-[280px] text-sm leading-relaxed text-white/75">
+            You are live. Turn your camera on to start presenting.
+          </p>
+          <button
+            onClick={hostTurnOnCamera}
+            disabled={hostCamBusy}
+            className="mt-4 flex min-h-[48px] items-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-bold text-white shadow-lg active:scale-[0.98] disabled:opacity-50"
+          >
+            <Video className="h-4 w-4" />
+            {hostCamBusy ? 'Turning on camera...' : 'Turn on camera'}
+          </button>
+        </div>
+      )}
+
+      {/* Host, microphone blocked notice: live on camera, no sound */}
+      {isHostMe && hostMicBlocked && !needsCamera && (
+        <div className="absolute left-3 top-[6.75rem] z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full bg-red-600/90 py-1.5 pl-3 pr-1.5 text-xs font-medium text-white backdrop-blur">
+          <MicOff className="h-3.5 w-3.5 shrink-0" />
+          <span>Microphone blocked: viewers cannot hear you</span>
+          <button
+            onClick={hostRetryMic}
+            className="shrink-0 rounded-full bg-white px-2.5 py-1 font-bold text-red-700"
+          >
+            Try mic
+          </button>
+        </div>
+      )}
+
+      {/* Host dock: mute, flip and End over her own stage, above
+          the chat bar. The same glass pill the studio carried. */}
+      {isHostMe && !needsCamera && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-24 z-20 flex justify-center px-4 lg:bottom-6">
+          <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-black/55 p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
+            {!hostMicBlocked && (
+              <Tooltip label={hostMuted ? 'Unmute' : 'Mute'}>
+                <button
+                  onClick={hostToggleMute}
+                  aria-label={hostMuted ? 'Unmute' : 'Mute'}
+                  className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white transition-transform active:scale-95"
+                >
+                  {hostMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip label="Flip camera">
+              <button
+                onClick={hostFlipCamera}
+                aria-label="Flip camera"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white transition-transform active:scale-95"
+              >
+                <RefreshCw className="h-5 w-5" />
+              </button>
+            </Tooltip>
+            <span className="mx-1 h-6 w-px bg-white/20" />
+            <Tooltip label="End stream">
+              <button
+                onClick={hostEndStream}
+                disabled={endingStream}
+                aria-label="End stream"
+                className="flex h-12 items-center gap-2 rounded-full bg-red-600 px-5 text-sm font-bold text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
+              >
+                <XCircle className="h-5 w-5" /> End
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+      )}
 
       {/* Top-right: PiP + share + close */}
       <div className="absolute right-3 top-3 flex items-center gap-1.5">

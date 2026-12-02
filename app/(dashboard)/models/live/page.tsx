@@ -1,26 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Room, LocalVideoTrack, LocalAudioTrack, createLocalVideoTrack, createLocalAudioTrack, VideoPresets, type TrackPublishOptions } from 'livekit-client'
+import { LocalVideoTrack, LocalAudioTrack, createLocalAudioTrack } from 'livekit-client'
 import { createClient } from '@/lib/supabase/client'
-import { GiftFxLayer, type GiftFxHandle } from '@/components/live/GiftFx'
 import { GiftMenuEditor } from '@/components/live/GiftMenuEditor'
-import type { GiftFxEvent } from '@/components/live/giftTypes'
-import { ngnForCoins } from '@/lib/utils/helpers'
-import { isPreviewIdentity, countRealIdentities } from '@/lib/live/preview'
-import { Video, AlertCircle, Lock, Unlock, Mic, MicOff, Camera, RefreshCw, XCircle, Gift, Eye, Crown, CheckCircle } from '@/lib/icons'
-import { Tooltip, HelpTip } from '@/components/ui/Tooltip'
-
-// Simulcast ladder for the camera, stated on purpose rather than left
-// to SDK defaults: the full capture (720p class on a phone) stays the
-// top layer, with 360p and 180p layers under it. Viewers on weak
-// networks get served a smaller layer instead of a stalled picture,
-// and the viewer quality picker caps which layer a viewer takes.
-const CAMERA_PUBLISH_OPTIONS: TrackPublishOptions = {
-  simulcast: true,
-  videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
-}
+import { setHandoffTracks } from '@/lib/live/mediaHandoff'
+import { Video, AlertCircle, Lock, Unlock, MicOff, Crown, CheckCircle, XCircle } from '@/lib/icons'
+import { HelpTip } from '@/components/ui/Tooltip'
 
 type MediaDeviceKind = 'camera' | 'microphone'
 
@@ -100,7 +87,7 @@ function humanStartError(err: unknown): string {
   return raw || 'Something went wrong starting your stream. Please try again.'
 }
 
-type Phase = 'setup' | 'publishing' | 'live'
+type Phase = 'setup' | 'publishing'
 type AccessMode = 'public' | 'paid' | 'fans'
 
 interface PremiumCheck {
@@ -119,73 +106,39 @@ export default function GoLivePage() {
   const [showPremiumChecks, setShowPremiumChecks] = useState(false)
   const [phase, setPhase] = useState<Phase>('setup')
   const [error, setError] = useState<string | null>(null)
-  const [sessionId, setSessionId] = useState<string | null>(null)
-  const [viewerCount, setViewerCount] = useState(0)
-  // Join announcements for the host: TikTok tells the streamer who
-  // just walked in, by name.
-  const [joins, setJoins] = useState<{ key: string; name: string; avatar: string | null }[]>([])
-  const pushJoin = useCallback(async (uid: string) => {
-    if (!uid) return
-    if (isPreviewIdentity(uid)) return // a preview is not an arrival
-    const supabase = createClient()
-    const { data } = await supabase
-      .from('profiles')
-      .select('display_name, avatar_url')
-      .eq('id', uid)
-      .maybeSingle()
-    const name = (data as { display_name?: string } | null)?.display_name ?? 'Someone'
-    const avatar = (data as { avatar_url?: string | null } | null)?.avatar_url ?? null
-    const key = `${uid}-${Date.now()}`
-    setJoins((prev) => [...prev.slice(-2), { key, name, avatar }])
-    window.setTimeout(() => setJoins((prev) => prev.filter((j) => j.key !== key)), 4200)
-  }, [])
-  const [giftCount, setGiftCount] = useState(0)
-  const [giftEarnings, setGiftEarnings] = useState(0)
-  const [muted, setMuted] = useState(false)
-  const [ending, setEnding] = useState(false)
   const [schedWhen, setSchedWhen] = useState('')
   const [scheduling, setScheduling] = useState(false)
   const [schedMsg, setSchedMsg] = useState('')
 
   // Pre-live preview: the camera starts on the setup screen, from a
   // direct tap, so the companion sees herself before anything is
-  // streaming, and Go live now publishes tracks that are already
-  // running instead of asking for the camera mid-flow (which iOS
-  // Safari refuses once the tap is spent on network round trips).
+  // streaming. The studio never publishes: on Go live the preview
+  // tracks are handed to the room page (lib/live/mediaHandoff),
+  // which is the one screen she presents from. If the preview was
+  // never started, nothing is handed off and the room asks for the
+  // camera inside its own tap.
   const [previewOn, setPreviewOn] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [micWarning, setMicWarning] = useState<string | null>(null)
-  const [micBlocked, setMicBlocked] = useState(false)
   const [facing, setFacing] = useState<'user' | 'environment'>('user')
   const previewVideoEl = useRef<HTMLVideoElement>(null)
   const previewStream = useRef<MediaStream | null>(null)
 
   const router = useRouter()
-  const fxRef = useRef<GiftFxHandle>(null)
-  const roomRef = useRef<Room | null>(null)
-  const videoEl = useRef<HTMLVideoElement>(null)
-  const videoTrack = useRef<LocalVideoTrack | null>(null)
-  const audioTrack = useRef<LocalAudioTrack | null>(null)
+  // Set the moment the preview tracks are handed to the room: from
+  // then on the room owns them, and this page must not stop them
+  // on its way out.
+  const handedOffRef = useRef(false)
 
-  // Cleanup on unmount.
+  // Cleanup on unmount: stop the preview, unless its tracks were
+  // handed off to the room (stopping them would kill her stream).
   useEffect(() => {
     return () => {
-      roomRef.current?.disconnect()
-      videoTrack.current?.stop()
-      audioTrack.current?.stop()
-      previewStream.current?.getTracks().forEach((t) => t.stop())
+      if (!handedOffRef.current) {
+        previewStream.current?.getTracks().forEach((t) => t.stop())
+      }
     }
   }, [])
-
-  // The live stage mounts only when the phase flips to live, so the
-  // local track can only attach to its video element after that
-  // render. Without this the host watched a black stage while her
-  // viewers saw the stream fine.
-  useEffect(() => {
-    if (phase === 'live' && videoEl.current && videoTrack.current) {
-      videoTrack.current.attach(videoEl.current)
-    }
-  }, [phase])
 
   // Premium (fans only) is earned, not given: load her checklist so
   // the Premium option knows whether it is open or locked, and what
@@ -285,71 +238,48 @@ export default function GoLivePage() {
     }
   }
 
-  // Tracks for publishing: reuse the running preview tracks when
-  // the preview is on (the camera ask already happened on a direct
-  // tap, so Safari cannot refuse it here), otherwise ask now. The
-  // microphone is best-effort: a blocked mic (an active call is the
-  // usual cause) must not stop the stream. She goes live on camera
-  // alone, with a notice in the room and a Try mic button.
-  const acquireTracks = async (): Promise<{ cam: LocalVideoTrack; mic: LocalAudioTrack | null; fromPreview: boolean }> => {
+  // Handoff tracks: wrap the running preview tracks for the room
+  // page to publish. Null when the preview was never started: the
+  // room then asks for the camera inside its own tap, so no fresh
+  // camera ask ever happens here. The microphone is best-effort:
+  // a preview that ran without one gets one retry now (whatever
+  // blocked it may have cleared), and a still-blocked mic hands
+  // off as null, so she presents on camera alone with the room's
+  // microphone notice instead of not going live at all.
+  const acquireHandoffTracks = async (): Promise<{ cam: LocalVideoTrack; mic: LocalAudioTrack | null } | null> => {
     const stream = previewStream.current
     const v = stream?.getVideoTracks()[0]
-    if (stream && v && v.readyState === 'live') {
-      const a = stream.getAudioTracks()[0]
-      let mic: LocalAudioTrack | null = null
-      if (a && a.readyState === 'live') {
-        mic = new LocalAudioTrack(a)
-      } else {
-        // The preview ran without a mic. Try once more now:
-        // whatever blocked it may have cleared since.
-        try {
-          mic = await createLocalAudioTrack()
-        } catch (err) {
-          logMediaFail('golive-mic-retry', withDevice(err, 'microphone'))
-          mic = null
-        }
-      }
-      return { cam: new LocalVideoTrack(v), mic, fromPreview: true }
-    }
-    let cam: LocalVideoTrack
-    try {
-      cam = await createLocalVideoTrack({ facingMode: facing })
-    } catch (err) {
-      throw withDevice(err, 'camera')
-    }
+    if (!stream || !v || v.readyState !== 'live') return null
+    const a = stream.getAudioTracks()[0]
     let mic: LocalAudioTrack | null = null
-    try {
-      mic = await createLocalAudioTrack()
-    } catch (err) {
-      logMediaFail('golive-mic', withDevice(err, 'microphone'))
-      mic = null
+    if (a && a.readyState === 'live') {
+      mic = new LocalAudioTrack(a)
+    } else {
+      try {
+        mic = await createLocalAudioTrack()
+      } catch (err) {
+        logMediaFail('golive-mic-retry', withDevice(err, 'microphone'))
+        mic = null
+      }
     }
-    return { cam, mic, fromPreview: false }
+    return { cam: new LocalVideoTrack(v), mic }
   }
 
   const handleGoLive = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
-    // Validate the price before any camera work starts.
+    // Validate the price before anything else starts.
     if (access === 'paid' && Math.max(0, parseInt(price || '0', 10)) <= 0) {
       setError('Set a join price, or choose Public or Premium')
       return
     }
     setPhase('publishing')
-    // Ask for the camera FIRST, before any await: iOS Safari only
-    // honours the request while it is still tied to this tap. The
-    // old flow did the session and token round trips first, and
-    // Safari then refused with a raw NotAllowedError even when the
-    // site already had camera access allowed.
-    const mediaBox: { cam: LocalVideoTrack | null; mic: LocalAudioTrack | null; fromPreview: boolean } = { cam: null, mic: null, fromPreview: false }
-    let handedOff = false
-    const mediaPromise = acquireTracks().then((m) => {
-      mediaBox.cam = m.cam
-      mediaBox.mic = m.mic
-      mediaBox.fromPreview = m.fromPreview
-      return m
-    })
-    mediaPromise.catch(() => { /* observed for real at the await below */ })
+    // Wrap the preview tracks for handoff FIRST, before any await:
+    // the microphone retry inside still rides this tap, which iOS
+    // Safari requires. When the preview is off there is nothing to
+    // wrap and the promise resolves null at once.
+    const handoffPromise = acquireHandoffTracks()
+    handoffPromise.catch(() => { /* observed for real at the await below */ })
     const supabase = createClient()
     // Set once this attempt has created (or flipped live) a
     // session row, so a failure can put the row right instead of
@@ -422,56 +352,8 @@ export default function GoLivePage() {
         const startJson = await startRes.json()
         session = startJson.session
       }
-      setSessionId(session.id)
       startedSessionId = session.id
       startedWasResumed = resumed
-
-      // Mint a publisher token.
-      const tokRes = await fetch('/api/live/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: session.id, role: 'publisher' }),
-      })
-      if (!tokRes.ok) {
-        const j = await tokRes.json().catch(() => ({}))
-        throw new Error(j.error || 'Could not get stream token')
-      }
-      const { token, url } = await tokRes.json()
-
-      // Camera + mic: the tracks requested at the top of this
-      // handler (the running preview tracks when the preview is
-      // on). From here LiveKit owns them.
-      const media = await mediaPromise
-      handedOff = true
-      const cam = media.cam
-      const mic = media.mic
-      videoTrack.current = cam
-      audioTrack.current = mic
-      setMicBlocked(!mic)
-      if (videoEl.current) {
-        cam.attach(videoEl.current)
-      }
-
-      // Connect and publish. Video always; audio only when a mic
-      // track exists (a blocked mic goes live silent, with the
-      // in-room notice, instead of not going live at all).
-      const room = new Room()
-      roomRef.current = room
-      room.on('participantConnected', (p) => {
-        setViewerCount(countRealIdentities(room.remoteParticipants.keys()))
-        if (p) void pushJoin(p.identity)
-      })
-      room.on('participantDisconnected', () => setViewerCount(countRealIdentities(room.remoteParticipants.keys())))
-      await room.connect(url, token)
-      // A (re)connecting host clears any away countdown a
-      // previous drop started: the stamp lives on the session.
-      void fetch('/api/live/away', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: session.id, action: 'clear' }),
-      }).catch(() => {})
-      await room.localParticipant.publishTrack(cam, CAMERA_PUBLISH_OPTIONS)
-      if (mic) await room.localParticipant.publishTrack(mic)
 
       // Notify past clients (best-effort, via the push+notification primitive).
       // Skipped for a resumed scheduled session: /api/live/go-live already
@@ -499,13 +381,23 @@ export default function GoLivePage() {
         }
       } catch { /* best-effort */ }
 
-      setPhase('live')
+      // Hand the preview tracks to the room and go present from
+      // there: the room page is the one room for host and viewers,
+      // so chat, hearts and gifts are on the same screen she
+      // streams to. No handoff when the preview never ran; the
+      // room asks for the camera inside its own tap instead.
+      const handoff = await handoffPromise
+      if (handoff) {
+        setHandoffTracks(handoff)
+        handedOffRef.current = true
+      }
+      router.replace(`/live/${session.id}?host=1`)
     } catch (err: unknown) {
       logMediaFail('golive', err)
       setError(humanStartError(err))
       setPhase('setup')
-      // A stream that never reached live must not stay listed as
-      // LIVE (a blocked camera used to leave exactly that ghost
+      // A stream that never reached the room must not stay listed as
+      // LIVE (a blocked start used to leave exactly that ghost
       // behind). A fresh session is ended; a resumed scheduled
       // one goes back to scheduled for its real time.
       if (startedSessionId) {
@@ -521,24 +413,20 @@ export default function GoLivePage() {
           }
         } catch { /* best-effort; the row can still be ended by hand */ }
       }
-      roomRef.current?.disconnect()
-      roomRef.current = null
-      if (handedOff) {
-        // LiveKit had the tracks: stop them and drop the preview,
-        // whose tracks are the same ones. She taps Turn on camera
-        // to preview again before the next attempt.
-        videoTrack.current?.stop()
-        audioTrack.current?.stop()
-        videoTrack.current = null
-        audioTrack.current = null
-        previewStream.current = null
-        setPreviewOn(false)
-      } else if (mediaBox.cam && !mediaBox.fromPreview) {
-        // The start failed before publishing: stop the fresh
-        // tracks so the camera does not stay on with nothing to
-        // show. A running preview is left exactly as it was.
-        mediaBox.cam.stop()
-        mediaBox.mic?.stop()
+      // The preview is left exactly as it was, so she can fix the
+      // problem and tap Go live again. One exception: a microphone
+      // the handoff retry created fresh (not one of the preview's
+      // own tracks) is stopped, so no silent mic is left running
+      // with nothing to show for it.
+      if (!handedOffRef.current) {
+        const handoff = await handoffPromise.catch(() => null)
+        if (
+          handoff?.mic &&
+          previewStream.current &&
+          !previewStream.current.getAudioTracks().includes(handoff.mic.mediaStreamTrack)
+        ) {
+          handoff.mic.stop()
+        }
       }
     }
   }
@@ -574,130 +462,7 @@ export default function GoLivePage() {
     }
   }
 
-  // Track gift earnings while live, and run the same gift FX the
-  // viewers see (the host watches her own stage effects).
-  useEffect(() => {
-    if (phase !== 'live' || !sessionId) return
-    const supabase = createClient()
-    let catalog: { id: string; name: string; emoji: string; coin_cost: number; anim_tier: GiftFxEvent['animTier'] }[] = []
-    const nameCache = new Map<string, string>()
-    const resolveSenderName = async (senderId: string): Promise<string> => {
-      const hit = nameCache.get(senderId)
-      if (hit) return hit
-      const { data: sender } = await supabase
-        .from('profiles')
-        .select('display_name')
-        .eq('id', senderId)
-        .maybeSingle()
-      const name: string = sender?.display_name ?? 'Someone'
-      nameCache.set(senderId, name)
-      return name
-    }
-    supabase
-      .from('gift_catalog')
-      .select('id, name, emoji, coin_cost, anim_tier')
-      .then(({ data }) => {
-        catalog = (data ?? []) as typeof catalog
-      })
-    const ch = supabase
-      .channel(`host-gifts-${sessionId}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'gift_transactions', filter: `session_id=eq.${sessionId}` },
-        async (payload) => {
-          const row = payload.new as {
-            id: string
-            gift_id: string
-            sender_id: string
-            coin_cost: number
-            host_earnings_coins: number
-          }
-          setGiftCount((n) => n + 1)
-          setGiftEarnings((n) => n + (row.host_earnings_coins ?? 0))
-          const gift = catalog.find((g) => g.id === row.gift_id)
-          if (!gift) return
-          const senderName = await resolveSenderName(row.sender_id)
-          fxRef.current?.push({
-            id: row.id,
-            giftId: gift.id,
-            name: gift.name,
-            emoji: gift.emoji,
-            animTier: gift.anim_tier ?? 'float',
-            coinCost: gift.coin_cost,
-            senderId: row.sender_id,
-            senderName,
-          })
-        }
-      )
-      .subscribe()
-    return () => { supabase.removeChannel(ch) }
-  }, [phase, sessionId])
-
-  const toggleMute = async () => {
-    if (!audioTrack.current) return
-    const next = !muted
-    if (next) await audioTrack.current.mute()
-    else await audioTrack.current.unmute()
-    setMuted(next)
-  }
-
-  // Went live without a microphone (it was blocked at start). One
-  // tap asks again: if the blocker cleared (call ended, permission
-  // fixed), the mic publishes into the running stream.
-  const retryMic = async () => {
-    if (!roomRef.current) return
-    try {
-      const mic = await createLocalAudioTrack()
-      await roomRef.current.localParticipant.publishTrack(mic)
-      audioTrack.current = mic
-      setMicBlocked(false)
-      setMuted(false)
-    } catch (err) {
-      logMediaFail('live-retry-mic', withDevice(err, 'microphone'))
-    }
-  }
-
-  const flipCamera = async () => {
-    // Simplest reliable flip: restart the video track with the other facing mode.
-    try {
-      const current = videoTrack.current
-      const facing = current?.mediaStreamTrack.getSettings().facingMode === 'user' ? 'environment' : 'user'
-      const next = await createLocalVideoTrack({ facingMode: facing as 'user' | 'environment' })
-      if (roomRef.current) {
-        await roomRef.current.localParticipant.unpublishTrack(current!)
-        await roomRef.current.localParticipant.publishTrack(next, CAMERA_PUBLISH_OPTIONS)
-      }
-      current?.stop()
-      videoTrack.current = next
-      if (videoEl.current) next.attach(videoEl.current)
-    } catch { /* ignore */ }
-  }
-
-  const endStream = async () => {
-    if (!sessionId || ending) return
-    setEnding(true)
-    const supabase = createClient()
-    try {
-      // The session row must actually flip to ended: an unchecked update
-      // used to leave ended streams showing LIVE on the map and /live.
-      const { error } = await supabase.from('live_sessions')
-        .update({ status: 'ended', ended_at: new Date().toISOString() })
-        .eq('id', sessionId)
-      if (error) {
-        await new Promise((r) => setTimeout(r, 1000))
-        await supabase.from('live_sessions')
-          .update({ status: 'ended', ended_at: new Date().toISOString() })
-          .eq('id', sessionId)
-      }
-    } catch { /* retried above; leaving the room must never trap the host */ }
-    roomRef.current?.disconnect()
-    videoTrack.current?.stop()
-    audioTrack.current?.stop()
-    router.push(`/models/live/ended?id=${sessionId}`)
-  }
-
-  if (phase === 'setup' || phase === 'publishing') {
-    return (
+  return (
       <div className="-mx-4 -my-8 min-h-full bg-[#121016] px-4 py-8 pb-28 sm:-mx-6 md:pb-10">
         <div className="mx-auto max-w-xl rounded-3xl border border-white/10 bg-white p-6 shadow-2xl">
           <h1 className="flex items-center gap-2 font-display text-2xl font-semibold text-charcoal">
@@ -854,101 +619,12 @@ export default function GoLivePage() {
             </div>
             <p className="text-center text-xs text-neutral-400">
               {previewOn
-                ? 'Your camera is already on from the preview, so going live starts right away.'
-                : 'Your browser will ask for camera and microphone permission when you go live. Turn on the preview above to grant it now and check your picture first.'}
+                ? 'Your camera is already on from the preview, so you land in the live room ready to present.'
+                : 'You present from the live room, the same screen your viewers watch. Turn on the preview above to check your picture first, or go live and turn the camera on there.'}
             </p>
           </form>
         </div>
         <GiftMenuEditor />
       </div>
-    )
-  }
-
-  // Live host view. z-[70], deliberately above the dashboard's
-  // z-40 header and bottom nav: at z-40 the nav (later in the DOM)
-  // painted over this stage and buried the Mute, Flip and End
-  // controls under it, so the host could not tap End on her phone.
-  return (
-    <div className="fixed inset-0 z-[70] bg-black">
-      <video ref={videoEl} autoPlay playsInline muted className="h-full w-full object-cover" />
-      {/* Gift FX: the same tiered effects her viewers see */}
-      <GiftFxLayer ref={fxRef} myId={null} />
-      {/* Top bar */}
-      <div className="absolute left-0 right-0 top-0 flex items-center justify-between p-4 pt-[max(1rem,env(safe-area-inset-top))]">
-        <span className="flex items-center gap-1.5 rounded-full bg-red-600 px-3 py-1 text-xs font-bold text-white">
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" /> LIVE
-        </span>
-        <span className="flex items-center gap-1.5 rounded-full bg-black/50 px-3 py-1 text-xs font-medium text-white backdrop-blur">
-          <Eye className="h-3.5 w-3.5" /> {viewerCount} watching
-        </span>
-      </div>
-      {/* Microphone blocked notice: live on camera, no sound */}
-      {micBlocked && (
-        <div className="absolute left-4 top-[6.75rem] flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full bg-red-600/90 py-1.5 pl-3 pr-1.5 text-xs font-medium text-white backdrop-blur">
-          <MicOff className="h-3.5 w-3.5 flex-shrink-0" />
-          <span>Microphone blocked: viewers cannot hear you</span>
-          <button
-            onClick={retryMic}
-            className="flex-shrink-0 rounded-full bg-white px-2.5 py-1 font-bold text-red-700"
-          >
-            Try mic
-          </button>
-        </div>
-      )}
-      {/* Gift earnings pill */}
-      <div className="absolute left-4 top-16 flex items-center gap-1.5 rounded-full bg-black/50 px-3 py-1.5 text-xs font-medium text-white backdrop-blur">
-        <Gift className="h-3.5 w-3.5 text-gold" />
-        {giftCount} gifts · {giftEarnings.toLocaleString()} coins
-        <span className="text-white/60">≈ {ngnForCoins(giftEarnings)}</span>
-        <HelpTip
-          side="bottom"
-          text="This is your share of the gifts from this stream. Intima keeps half of every gift, so a 100 coin gift adds 50 coins here."
-        />
-      </div>
-      {/* Join announcements */}
-      {joins.length > 0 && (
-        <div className="pointer-events-none absolute bottom-28 left-4 z-20 flex flex-col gap-1.5">
-          {joins.map((j) => (
-            <div key={j.key} className="flex w-fit animate-pop-in items-center gap-1.5 rounded-full bg-black/55 py-1 pl-1 pr-3 backdrop-blur">
-              {j.avatar ? (
-                <img src={j.avatar} alt="" className="h-5 w-5 rounded-full object-cover" draggable={false} />
-              ) : (
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-[9px] font-bold text-white">
-                  {j.name[0]?.toUpperCase() ?? 'S'}
-                </span>
-              )}
-              <span className="text-xs text-white">
-                <span className="font-semibold">{j.name}</span> <span className="text-white/70">joined</span>
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-      {/* Bottom controls: one glass control bar over a scrim */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/70 via-black/25 to-transparent" />
-      <div className="absolute bottom-0 left-0 right-0 flex items-center justify-center p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-        <div className="flex items-center gap-1.5 rounded-full bg-black/55 p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
-          <Tooltip label={muted ? 'Unmute' : 'Mute'}>
-            <button onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'}
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white transition-transform active:scale-95">
-              {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-            </button>
-          </Tooltip>
-          <Tooltip label="Flip camera">
-            <button onClick={flipCamera} aria-label="Flip camera"
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white transition-transform active:scale-95">
-              <RefreshCw className="h-5 w-5" />
-            </button>
-          </Tooltip>
-          <span className="mx-1 h-6 w-px bg-white/20" />
-          <Tooltip label="End stream">
-            <button onClick={endStream} disabled={ending} aria-label="End stream"
-              className="flex h-12 items-center gap-2 rounded-full bg-red-600 px-5 text-sm font-bold text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50">
-              <XCircle className="h-5 w-5" /> End
-            </button>
-          </Tooltip>
-        </div>
-      </div>
-    </div>
   )
 }

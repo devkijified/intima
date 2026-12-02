@@ -6,6 +6,7 @@
  */
 export const LIVE_COPY = {
   reconnecting: 'Your connection dropped. Reconnecting now.',
+  weakConnection: 'Your connection is weak.',
   cannotReconnect: 'We could not reconnect. Tap to try again.',
   tapToHear: 'Tap to hear the live.',
   hostAway: (name: string) => `${name} stepped away. The live is still on.`,
