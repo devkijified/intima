@@ -127,13 +127,10 @@ export function LeaderboardPill({
   )
 }
 
-/** Full leaderboard for the audience sheet: every top gifter with
- * rank, avatar, level, and exact coins with the naira twin. */
-export function LeaderboardList({ sessionId }: { sessionId: string }) {
-  const rows = useGiftLeaders(sessionId, 'sheet')
-  if (rows.length === 0) {
-    return <p className="px-2 py-6 text-center text-sm text-white/50">No gifts yet in this stream. The first gift takes the crown.</p>
-  }
+/** The ranked rows themselves, shared by the session board and
+ * the today / week rankings in the audience sheet so every list
+ * reads the same: rank, avatar, name, level chip, exact coins. */
+export function LeaderRows({ rows }: { rows: LeaderRow[] }) {
   return (
     <div className="space-y-1">
       {rows.map((r, i) => (
@@ -157,4 +154,62 @@ export function LeaderboardList({ sessionId }: { sessionId: string }) {
       ))}
     </div>
   )
+}
+
+/** Full leaderboard for the audience sheet: every top gifter with
+ * rank, avatar, level, and exact coins with the naira twin. */
+export function LeaderboardList({ sessionId }: { sessionId: string }) {
+  const rows = useGiftLeaders(sessionId, 'sheet')
+  if (rows.length === 0) {
+    return <p className="px-2 py-6 text-center text-sm text-white/50">No gifts yet in this stream. The first gift takes the crown.</p>
+  }
+  return <LeaderRows rows={rows} />
+}
+
+/** Today / this week top gifters for one host, from
+ * /api/live/rankings (the audience sheet's window tabs). The
+ * sums and the anonymous masking are the server's, shared with
+ * the session board. */
+export function RankingsList({
+  scope,
+  hostId,
+}: {
+  scope: 'today' | 'week'
+  hostId: string | null
+}) {
+  const [rows, setRows] = useState<LeaderRow[] | null>(null)
+
+  useEffect(() => {
+    let live = true
+    setRows(null)
+    ;(async () => {
+      try {
+        const res = await fetch(
+          `/api/live/rankings?scope=${scope}${hostId ? `&hostId=${encodeURIComponent(hostId)}` : ''}`
+        )
+        if (!res.ok) throw new Error('rankings failed')
+        const j = (await res.json()) as { gifters?: LeaderRow[] }
+        if (live) setRows(Array.isArray(j.gifters) ? j.gifters : [])
+      } catch {
+        if (live) setRows([])
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [scope, hostId])
+
+  if (rows === null) {
+    return <p className="px-2 py-6 text-center text-sm text-white/50">Loading rankings...</p>
+  }
+  if (rows.length === 0) {
+    return (
+      <p className="px-2 py-6 text-center text-sm text-white/50">
+        {scope === 'today'
+          ? 'No gifts yet today. The first gift takes the crown.'
+          : 'No gifts yet this week. The first gift takes the crown.'}
+      </p>
+    )
+  }
+  return <LeaderRows rows={rows} />
 }

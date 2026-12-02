@@ -3,13 +3,16 @@
 import type { HTMLAttributes, RefObject } from 'react'
 import { X } from '@/lib/icons'
 import { formatCompactCount } from '@/lib/utils/helpers'
-import { LeaderboardList } from '@/components/live/GiftLeaderboard'
+import { LeaderboardList, RankingsList } from '@/components/live/GiftLeaderboard'
 
 /**
  * The audience sheet: top gifters for this live and who is
  * watching now, behind the avatar stack at the top of the stage.
- * Drag-to-dismiss is wired by the page (useSheetDrag) and passed
- * in as the sheet ref and handle props.
+ * The gifters side carries three windows over the same ranked
+ * rows: this session, today, and this week (the windows come
+ * from /api/live/rankings, summed server-side). Drag-to-dismiss
+ * is wired by the page (useSheetDrag) and passed in as the sheet
+ * ref and handle props.
  */
 export interface AudiencePerson {
   id: string
@@ -17,10 +20,12 @@ export interface AudiencePerson {
   avatar: string | null
 }
 
+export type AudienceTab = 'gifters' | 'today' | 'week' | 'viewers'
+
 interface AudienceSheetProps {
   sessionId: string
-  tab: 'gifters' | 'viewers'
-  onTabChange: (tab: 'gifters' | 'viewers') => void
+  tab: AudienceTab
+  onTabChange: (tab: AudienceTab) => void
   audience: AudiencePerson[]
   viewerCount: number
   hostId: string | null
@@ -61,12 +66,24 @@ export function AudienceSheet({
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="mt-3 flex gap-2 pb-3">
+          <div className="mt-3 flex flex-wrap gap-2 pb-3">
             <button
               onClick={() => onTabChange('gifters')}
               className={`rounded-full px-3.5 py-1.5 text-sm font-bold ${tab === 'gifters' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
             >
               Top gifters
+            </button>
+            <button
+              onClick={() => onTabChange('today')}
+              className={`rounded-full px-3.5 py-1.5 text-sm font-bold ${tab === 'today' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
+            >
+              Today
+            </button>
+            <button
+              onClick={() => onTabChange('week')}
+              className={`rounded-full px-3.5 py-1.5 text-sm font-bold ${tab === 'week' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
+            >
+              This week
             </button>
             <button
               onClick={() => onTabChange('viewers')}
@@ -79,6 +96,8 @@ export function AudienceSheet({
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2">
           {tab === 'gifters' ? (
             <LeaderboardList sessionId={sessionId} />
+          ) : tab === 'today' || tab === 'week' ? (
+            <RankingsList scope={tab} hostId={hostId} />
           ) : audience.length === 0 ? (
             <p className="px-2 py-6 text-center text-sm text-white/50">Just the host so far. Share the stream to bring people in.</p>
           ) : (

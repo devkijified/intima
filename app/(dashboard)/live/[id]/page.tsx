@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { GiftLeaderboard } from '@/components/live/GiftLeaderboard'
 import { TopBar } from '@/components/live/room/TopBar'
 import { CompanionSheet } from '@/components/live/room/CompanionSheet'
-import { AudienceSheet } from '@/components/live/room/AudienceSheet'
+import { AudienceSheet, type AudienceTab } from '@/components/live/room/AudienceSheet'
 import { ChatFeed, ChatFeedRow } from '@/components/live/room/ChatFeed'
 import { BottomBar } from '@/components/live/room/BottomBar'
 import { StageVideo } from '@/components/live/room/StageVideo'
@@ -21,6 +21,9 @@ import { useDock } from '@/components/dock/FloatingDock'
 import { GiftFxLayer, type GiftFxHandle } from '@/components/live/GiftFx'
 import { GiftPanel, type GiftSendOptions, type GiftSendResult } from '@/components/live/GiftPanel'
 import { FanClubSheet } from '@/components/live/room/FanClubSheet'
+import { FanClubPrompt } from '@/components/live/room/FanClubPrompt'
+import { GoalBar } from '@/components/live/room/GoalBar'
+import type { LiveGoal } from '@/lib/live/goal'
 import GiftObjectIcon from '@/components/live/GiftObjectIcon'
 import { CoinPrice } from '@/components/live/CoinPrice'
 import type { GiftCatalogItem } from '@/components/live/giftTypes'
@@ -359,6 +362,44 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [companionOpen, setCompanionOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [fanClubOpen, setFanClubOpen] = useState(false)
+  const [fanPromptOpen, setFanPromptOpen] = useState(false)
+  // The session's live goal (Phase 2, item 2.2): created and
+  // cancelled through /api/live/goal, announced on the 'goal'
+  // topic, advanced by the money function and echoed back in
+  // every gift packet. Null while no goal runs.
+  const [goal, setGoal] = useState<LiveGoal | null>(null)
+  const goalRef = useRef<LiveGoal | null>(null)
+  goalRef.current = goal
+  const goalReloadRef = useRef<() => void>(() => {})
+  // Host goal form (controls panel, goal section).
+  const [goalMode, setGoalMode] = useState<'gift' | 'coins'>('gift')
+  const [goalGiftId, setGoalGiftId] = useState('')
+  const [goalQty, setGoalQty] = useState('20')
+  const [goalCoins, setGoalCoins] = useState('500')
+  const [goalReward, setGoalReward] = useState('')
+  const [goalBusy, setGoalBusy] = useState(false)
+
+  // Load (or reload) the session's goal from the goal route.
+  // Runs once the room is live; the packet handlers call it
+  // again when a gift packet reports a goal this client has
+  // not seen yet (the packet carries progress, not the reward
+  // line, so the full row comes from here).
+  const reloadGoal = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/live/goal?sessionId=${encodeURIComponent(id)}`)
+      if (!res.ok) return
+      const j = (await res.json()) as { goal?: LiveGoal | null }
+      setGoal(j.goal ?? null)
+    } catch {
+      /* goal display is best effort */
+    }
+  }, [id])
+  goalReloadRef.current = () => {
+    void reloadGoal()
+  }
+  useEffect(() => {
+    if (phase === 'live') void reloadGoal()
+  }, [phase, reloadGoal])
   const [reportState, setReportState] = useState<'idle' | 'sending' | 'sent'>('idle')
   const [pinSeen, setPinSeen] = useState<string | null>(null)
   const [soundMuted, setSoundMuted] = useState(false)
@@ -503,7 +544,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   // Audience sheet (top gifters + watching now) and TikTok-style join
   // chips: the room announces arrivals instead of silently counting.
   const [audienceOpen, setAudienceOpen] = useState(false)
-  const [audienceTab, setAudienceTab] = useState<'gifters' | 'viewers'>('gifters')
+  const [audienceTab, setAudienceTab] = useState<AudienceTab>('gifters')
   const [audience, setAudience] = useState<{ id: string; name: string; avatar: string | null }[]>([])
   const [joins, setJoins] = useState<{ key: string; name: string; avatar: string | null; gold: boolean; tier?: number }[]>([])
   /** Accepted co-hosts currently publishing, for the gift
@@ -694,6 +735,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           fromTier?: string | null
           anon?: boolean
           to?: string
+          goal?:
+            | LiveGoal
+            | {
+                id?: string
+                gift_id?: string | null
+                progress_coins?: number
+                progress_qty?: number
+                target_coins?: number | null
+                target_qty?: number | null
+                status?: string
+              }
+            | null
         }
         // Server-authoritative topics: chat, gift, likes, goal and
         // match packets are authored by the server and arrive with
@@ -704,6 +757,13 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         const serverOnlyTopics: (string | undefined)[] = [CHAT_TOPIC, GIFT_TOPIC, LIKE_TOPIC, 'goal', 'match']
         if (participant && serverOnlyTopics.includes(parsed.topic)) return
         if (participant && parsed.topic === 'pin' && participant.identity !== hostIdRef.current) return
+        if (parsed.topic === 'goal') {
+          // Goal announcements from the goal route: the full
+          // goal on a create, null on a cancel. Progress between
+          // announcements rides the gift packets below.
+          setGoal((parsed.goal as LiveGoal | null) ?? null)
+          return
+        }
         if (parsed.topic === 'pin') {
           if (typeof parsed.text === 'string') setPinnedText(parsed.text || null)
           return
@@ -747,6 +807,31 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
             senderId: parsed.fromId,
             gift: true,
           })
+          // Goal progress rides the gift packet: send_live_gift
+          // returns the goal it just advanced (progress fields
+          // only; the reward line travels on the 'goal' topic
+          // and the goal route). Merge into the bar's goal, or
+          // fetch the full goal when this client has not seen
+          // this one yet.
+          const pg = parsed.goal
+          if (
+            pg &&
+            typeof pg === 'object' &&
+            'progress_coins' in pg &&
+            typeof pg.id === 'string'
+          ) {
+            const cur = goalRef.current
+            if (cur && cur.id === pg.id) {
+              setGoal({
+                ...cur,
+                progressCoins: pg.progress_coins ?? cur.progressCoins,
+                progressQty: pg.progress_qty ?? cur.progressQty,
+                status: pg.status === 'done' ? 'done' : cur.status,
+              })
+            } else {
+              goalReloadRef.current()
+            }
+          }
           return
         }
         if (parsed.topic === LIKE_TOPIC) {
@@ -927,6 +1012,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     companionOpen ||
     moreOpen ||
     fanClubOpen ||
+    fanPromptOpen ||
     showLiveEmoji
   useEffect(() => {
     setPagerLocked(pagerLocked)
@@ -1744,6 +1830,57 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     }, 80)
     return () => window.clearTimeout(t)
   }, [panelOpen, panelFocus])
+
+  // Host goal actions (panel goal section): create through the
+  // goal route (it scans the reward line and enforces one
+  // active goal), cancel the same way. The route announces the
+  // change to the room; the local state updates here too so the
+  // host's own bar reacts without waiting for her own packet.
+  const submitGoal = useCallback(async () => {
+    if (goalBusy) return
+    setGoalBusy(true)
+    try {
+      const res = await fetch('/api/live/goal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: id,
+          giftId: goalMode === 'gift' ? goalGiftId || catalog[0]?.id || null : null,
+          targetQty: goalMode === 'gift' ? Number(goalQty) : null,
+          targetCoins: goalMode === 'coins' ? Number(goalCoins) : null,
+          rewardText: goalReward.trim() || null,
+        }),
+      })
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(j.error || 'Could not set the goal')
+      setGoal(j.goal as LiveGoal)
+      setGoalReward('')
+      setPanelMsg('Goal set. It shows under your name for everyone in the live.')
+    } catch (e) {
+      setPanelMsg(e instanceof Error ? e.message : 'Could not set the goal')
+    } finally {
+      setGoalBusy(false)
+    }
+  }, [goalBusy, id, goalMode, goalGiftId, goalQty, goalCoins, goalReward, catalog])
+
+  const cancelGoal = useCallback(async () => {
+    if (goalBusy) return
+    setGoalBusy(true)
+    try {
+      const res = await fetch(
+        `/api/live/goal?sessionId=${encodeURIComponent(id)}`,
+        { method: 'DELETE' }
+      )
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(j.error || 'Could not cancel the goal')
+      setGoal(null)
+      setPanelMsg('Goal cancelled.')
+    } catch (e) {
+      setPanelMsg(e instanceof Error ? e.message : 'Could not cancel the goal')
+    } finally {
+      setGoalBusy(false)
+    }
+  }, [goalBusy, id])
 
   const applyChatMode = useCallback(
     async (mode: ChatMode) => {
@@ -2857,6 +2994,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           setAudienceOpen(true)
         }}
         onOpenPanel={() => setPanelOpen(true)}
+        goalSlot={
+          goal ? (
+            <GoalBar
+              sessionId={id}
+              goal={goal}
+              isHost={isHostMe}
+              onGoal={setGoal}
+              onOpenGift={(giftId) => openGiftPanel('gifts', giftId)}
+              onOpenGoalPanel={() => openPanelAt('panel-sec-goal')}
+            />
+          ) : null
+        }
         pipButton={
           <>
             {!isHostMe && (
@@ -3025,6 +3174,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           glowAvailable={glowSupported}
           glowOn={glowOn}
           onToggleGlow={toggleGlow}
+          onOpenGoal={() => openPanelAt('panel-sec-goal')}
           onOpenGuests={() => openPanelAt('panel-sec-guests')}
           onOpenMatch={() => openPanelAt('panel-sec-match')}
           onOpenMods={() => openPanelAt('panel-sec-mods')}
@@ -3191,6 +3341,20 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           hostId={hostId}
           hostName={hostName}
           onClose={() => setFanClubOpen(false)}
+        />
+      )}
+
+      {/* Fan club prompt: once per session, after 90 seconds of
+          watching, a non-member is offered the fan club in the
+          room. The component owns its timing and memory; the
+          page only lends it the pager lock while it is open. */}
+      {!isHostMe && myId && hostId && (
+        <FanClubPrompt
+          sessionId={id}
+          hostId={hostId}
+          hostName={hostName}
+          possessive={pro ? pro.possessiveMid : 'their'}
+          onOpenChange={setFanPromptOpen}
         />
       )}
 
@@ -3549,6 +3713,123 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                         className="shrink-0 min-h-[44px] rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
                       >
                         Start PK
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live goal: one goal for this live, a count of
+                    one gift or a total in coins, with the reward
+                    line viewers chase. Progress is advanced by
+                    the money function, never edited here. */}
+                <div id="panel-sec-goal" className="scroll-mt-2">
+                  <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
+                    Live goal
+                    <HelpTip text="Set one goal for this live. Viewers see it under your name and chase it with gifts; when it lands, your reward line shows to everyone." />
+                  </p>
+                  {goal && goal.status === 'active' ? (
+                    <div className="mt-2 rounded-2xl bg-white/5 px-4 py-3 ring-1 ring-white/10">
+                      <p className="text-sm font-bold text-white">
+                        {goal.giftId
+                          ? `${formatCompactCount(goal.progressQty)} of ${formatCompactCount(goal.targetQty ?? 0)} ${goal.giftName ?? 'gifts'}`
+                          : `${formatCompactCount(goal.progressCoins)} of ${formatCompactCount(goal.targetCoins ?? 0)} coins`}
+                      </p>
+                      {goal.rewardText && (
+                        <p className="mt-0.5 text-sm text-white/55">
+                          When viewers reach it, {goal.rewardText}
+                        </p>
+                      )}
+                      <button
+                        onClick={() => void cancelGoal()}
+                        disabled={goalBusy}
+                        className="mt-3 min-h-[44px] w-full rounded-xl bg-white/10 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
+                      >
+                        {goalBusy ? 'Cancelling...' : 'Cancel goal'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mt-2 space-y-2">
+                      {goal?.status === 'done' && (
+                        <p className="text-sm font-semibold text-gold">
+                          Your last goal was reached. Set a new one whenever you like.
+                        </p>
+                      )}
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => setGoalMode('gift')}
+                          aria-pressed={goalMode === 'gift'}
+                          className={
+                            goalMode === 'gift'
+                              ? 'min-h-[44px] flex-1 rounded-xl bg-primary px-3 py-2 text-sm font-bold text-white'
+                              : 'min-h-[44px] flex-1 rounded-xl bg-white/10 px-3 py-2 text-sm font-semibold text-white'
+                          }
+                        >
+                          One gift
+                        </button>
+                        <button
+                          onClick={() => setGoalMode('coins')}
+                          aria-pressed={goalMode === 'coins'}
+                          className={
+                            goalMode === 'coins'
+                              ? 'min-h-[44px] flex-1 rounded-xl bg-primary px-3 py-2 text-sm font-bold text-white'
+                              : 'min-h-[44px] flex-1 rounded-xl bg-white/10 px-3 py-2 text-sm font-semibold text-white'
+                          }
+                        >
+                          Coin total
+                        </button>
+                      </div>
+                      {goalMode === 'gift' ? (
+                        <div className="flex gap-2">
+                          <select
+                            value={goalGiftId || catalog[0]?.id || ''}
+                            onChange={(e) => setGoalGiftId(e.target.value)}
+                            aria-label="Goal gift"
+                            className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white outline-none focus:border-primary md:text-sm"
+                          >
+                            {catalog.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.name} ({g.coin_cost} coins)
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            value={goalQty}
+                            onChange={(e) => setGoalQty(e.target.value.replace(/[^0-9]/g, ''))}
+                            inputMode="numeric"
+                            aria-label="How many"
+                            placeholder="How many"
+                            className="w-24 min-h-[44px] rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
+                          />
+                        </div>
+                      ) : (
+                        <input
+                          value={goalCoins}
+                          onChange={(e) => setGoalCoins(e.target.value.replace(/[^0-9]/g, ''))}
+                          inputMode="numeric"
+                          aria-label="Coin target"
+                          placeholder="Coin target, for example 500"
+                          className="w-full min-h-[44px] rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
+                        />
+                      )}
+                      <label className="block">
+                        <span className="flex items-center gap-1 text-sm font-medium text-white/70">
+                          Reward when it lands
+                          <HelpTip text="Say what viewers get when the goal lands. No meetings, no contact details." />
+                        </span>
+                        <input
+                          value={goalReward}
+                          onChange={(e) => setGoalReward(e.target.value)}
+                          maxLength={200}
+                          placeholder="For example: I will sing your requests for ten minutes"
+                          className="mt-1 w-full min-h-[44px] rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
+                        />
+                      </label>
+                      <button
+                        onClick={() => void submitGoal()}
+                        disabled={goalBusy || (goalMode === 'gift' ? !goalQty : !goalCoins)}
+                        className="min-h-[44px] w-full rounded-xl bg-gold px-4 py-2 text-sm font-bold text-charcoal disabled:opacity-40"
+                      >
+                        {goalBusy ? 'Setting...' : 'Set goal'}
                       </button>
                     </div>
                   )}

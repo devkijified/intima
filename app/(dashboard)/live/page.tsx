@@ -41,6 +41,17 @@ interface ScheduledStream {
   } | null
 }
 
+/** One row of the Top Lives strip: a Companion ranked by gift
+ * coins received today, from /api/live/rankings?scope=today. */
+interface TopCompanion {
+  userId: string
+  name: string
+  avatar: string | null
+  username: string | null
+  coins: number
+  liveSessionId: string | null
+}
+
 function formatWhen(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
@@ -62,6 +73,7 @@ function formatWhen(iso: string): string {
  */
 export default function LiveFeedPage() {
   const [streams, setStreams] = useState<LiveStream[]>([])
+  const [topLives, setTopLives] = useState<TopCompanion[]>([])
   const [scheduled, setScheduled] = useState<ScheduledStream[]>([])
   const [loading, setLoading] = useState(true)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -219,6 +231,29 @@ export default function LiveFeedPage() {
   useEffect(() => {
     void fetchScheduled()
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Top Lives: today's most gifted Companions, ranked by the
+  // server from gift_transactions. Refreshed on the same slow
+  // cadence as the feed's realtime updates settle.
+  useEffect(() => {
+    let live = true
+    const load = async () => {
+      try {
+        const res = await fetch('/api/live/rankings?scope=today')
+        if (!res.ok) return
+        const j = (await res.json()) as { companions?: TopCompanion[] }
+        if (live && Array.isArray(j.companions)) setTopLives(j.companions)
+      } catch {
+        /* the strip is best effort */
+      }
+    }
+    void load()
+    const t = window.setInterval(load, 60000)
+    return () => {
+      live = false
+      window.clearInterval(t)
+    }
   }, [])
 
   const toggleInterest = async (s: ScheduledStream) => {
@@ -495,6 +530,67 @@ export default function LiveFeedPage() {
             </section>
           )}
         </div>
+      )}
+
+      {/* Top Lives: today's most gifted Companions. Watch drops
+          straight into her room when she is live now; otherwise
+          the card leads to her profile. */}
+      {topLives.length > 0 && (
+        <section className="shrink-0 px-4 pb-3 pt-1">
+          <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-charcoal">
+            <Crown className="h-5 w-5 text-gold" aria-hidden /> Top Lives
+            <span className="rounded-full bg-gold/15 px-2 py-0.5 text-[11px] font-bold text-charcoal/70">
+              Today
+            </span>
+          </h2>
+          <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {topLives.map((c, i) => (
+              <div
+                key={c.userId}
+                className="card-luxe flex w-[148px] shrink-0 flex-col items-center p-3 text-center"
+              >
+                <span className="relative">
+                  {c.avatar ? (
+                    <img
+                      src={c.avatar}
+                      alt=""
+                      className="h-12 w-12 rounded-full object-cover ring-1 ring-black/[0.05]"
+                    />
+                  ) : (
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-muted font-display font-semibold text-primary">
+                      {c.name[0]?.toUpperCase() ?? 'C'}
+                    </span>
+                  )}
+                  {i === 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-gold text-charcoal ring-2 ring-white">
+                      <Crown className="h-3 w-3" aria-hidden />
+                    </span>
+                  )}
+                </span>
+                <p className="mt-2 w-full truncate text-sm font-semibold text-charcoal">{c.name}</p>
+                <p className="text-[11px] font-medium text-neutral-500">
+                  {formatCompactCount(c.coins)} coins received
+                </p>
+                {c.liveSessionId ? (
+                  <Link
+                    href={`/live/${c.liveSessionId}`}
+                    className="mt-2.5 flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full bg-red-600 px-3 py-2 text-sm font-bold text-white shadow-soft transition-all hover:bg-red-700 active:scale-[0.98]"
+                  >
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                    Watch
+                  </Link>
+                ) : (
+                  <Link
+                    href={`/companion/${c.username ?? c.userId}`}
+                    className="mt-2.5 flex min-h-[44px] w-full items-center justify-center rounded-full bg-white px-3 py-2 text-sm font-bold text-charcoal shadow-soft ring-1 ring-black/[0.08] transition-all active:scale-[0.98]"
+                  >
+                    View profile
+                  </Link>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {streams.length === 0 ? (

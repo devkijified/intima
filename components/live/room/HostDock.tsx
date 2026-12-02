@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import {
+  Flag,
   Mic,
   MicOff,
   RefreshCw,
@@ -16,12 +17,11 @@ import {
 /**
  * The presenting host's dock (Phase 1, item 1.5): one pinned
  * glass panel above her comment bar. The top row is her tools:
- * mic, camera flip, soft glow lighting, and the doors into the
- * stream controls panel (guests, match, moderators, more). End
- * sits apart on its own row and always asks first, because one
- * stray tap should never kill a live show. The Goal door from
- * the pack's dock list is deliberately absent: goal setting is
- * Phase 2, and a dead button helps no one.
+ * mic, camera flip, soft glow lighting, the live goal door
+ * (Phase 2, item 2.2), and the doors into the stream controls
+ * panel (guests, match, moderators, more). End sits apart on
+ * its own row and always asks first, because one stray tap
+ * should never kill a live show.
  */
 interface HostDockProps {
   micBlocked: boolean
@@ -31,6 +31,7 @@ interface HostDockProps {
   glowAvailable: boolean
   glowOn: boolean
   onToggleGlow: () => void
+  onOpenGoal: () => void
   onOpenGuests: () => void
   onOpenMatch: () => void
   onOpenMods: () => void
@@ -73,6 +74,7 @@ export function HostDock({
   glowAvailable,
   glowOn,
   onToggleGlow,
+  onOpenGoal,
   onOpenGuests,
   onOpenMatch,
   onOpenMods,
@@ -100,6 +102,9 @@ export function HostDock({
                 <Sparkles className="h-5 w-5" />
               </ToolButton>
             )}
+            <ToolButton label="Goal" onClick={onOpenGoal}>
+              <Flag className="h-5 w-5" />
+            </ToolButton>
             <ToolButton label="Guests" onClick={onOpenGuests}>
               <UserPlus className="h-5 w-5" />
             </ToolButton>
