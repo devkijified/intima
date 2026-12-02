@@ -64,6 +64,7 @@ export function GoalBar({
         /* packets remain the fresh path */
       }
     }
+    void load()
     const t = window.setInterval(load, 15000)
     return () => {
       live = false
