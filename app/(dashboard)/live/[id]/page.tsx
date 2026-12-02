@@ -942,6 +942,15 @@ export default function StreamRoomPage() {
       setNeedsCamera(true)
       return
     }
+    // The studio wraps raw preview tracks by hand, so their
+    // source is still Unknown (createLocalTracks is what normally
+    // stamps Camera and Microphone). The host token only allows
+    // publishing those two sources, so an unstamped track is
+    // refused with "insufficient permissions to publish". Stamp
+    // the sources here, before the first publish; the reconnect
+    // re-publish reuses these same track objects and inherits it.
+    handoff.cam.source = Track.Source.Camera
+    if (handoff.mic) handoff.mic.source = Track.Source.Microphone
     hostCamRef.current = handoff.cam
     hostMicRef.current = handoff.mic
     hostFacingRef.current =
