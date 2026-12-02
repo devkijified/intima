@@ -2,7 +2,8 @@
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from 'react'
 import { coinsWithNgn } from '@/lib/utils/helpers'
-import type { GiftFxEvent } from './giftTypes'
+import { getSetting } from '@/lib/settings/platformSettings'
+import type { GiftAnimTier, GiftFxEvent } from './giftTypes'
 import GiftObjectIcon from './GiftObjectIcon'
 
 export type { GiftFxEvent }
@@ -44,6 +45,47 @@ const BURST_MS = 2100
 const BURST_QUEUE_MAX = 2
 const STAGE_MS = 3200
 const TAKEOVER_COMPRESSED_MS = 2500
+
+/**
+ * The FX scale, judged on a burst's total coins: float under
+ * the burst bound, burst up to the stage bound, stage up to the
+ * takeover bound, takeover above it. Bounds are tunable from
+ * platform_settings 'gift_fx_thresholds' ({ burst, stage,
+ * takeover } lower bounds in coins), read through the usual
+ * public settings path; anything unreadable or malformed keeps
+ * the defaults.
+ */
+interface FxThresholds {
+  burst: number
+  stage: number
+  takeover: number
+}
+
+const DEFAULT_FX_THRESHOLDS: FxThresholds = { burst: 50, stage: 500, takeover: 5000 }
+
+function parseFxThresholds(raw: unknown): FxThresholds {
+  if (!raw || typeof raw !== 'object') return DEFAULT_FX_THRESHOLDS
+  const r = raw as Record<string, unknown>
+  const num = (v: unknown, d: number) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : d
+  const burst = num(r.burst, DEFAULT_FX_THRESHOLDS.burst)
+  const stage = Math.max(burst + 1, num(r.stage, DEFAULT_FX_THRESHOLDS.stage))
+  const takeover = Math.max(stage + 1, num(r.takeover, DEFAULT_FX_THRESHOLDS.takeover))
+  return { burst, stage, takeover }
+}
+
+function tierForCoins(coins: number, t: FxThresholds): GiftAnimTier {
+  if (coins >= t.takeover) return 'takeover'
+  if (coins >= t.stage) return 'stage'
+  if (coins >= t.burst) return 'burst'
+  return 'float'
+}
+
+/** The merge key for one combo's bursts, or null when the event
+ * is not part of a combo. */
+function comboKeyOf(evt: GiftFxEvent): string | null {
+  return evt.comboId ? `${evt.comboId}:${evt.senderId}:${evt.giftId}` : null
+}
 
 function takeoverMs(evt: GiftFxEvent, compressed: boolean): number {
   if (compressed) return TAKEOVER_COMPRESSED_MS
@@ -118,6 +160,12 @@ interface FxPlay {
   compressed: boolean
   /** Degraded stage gift: burst motion, full stage banner. */
   banner: boolean
+  /** Gifts this play stands for (grows when combo bursts merge). */
+  count: number
+  /** Combo merge key, or null for a one-off gift. */
+  comboKey: string | null
+  /** When the play took its lane; merging never extends it. */
+  startedAt: number
 }
 
 interface FloatItem {
@@ -153,6 +201,22 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const myIdRef = useRef(myId)
   myIdRef.current = myId
+  const thresholdsRef = useRef<FxThresholds>(DEFAULT_FX_THRESHOLDS)
+
+  // FX scale bounds from platform settings, the same public
+  // read path the rest of the client uses. Defaults govern
+  // until (and unless) a stored value arrives.
+  useEffect(() => {
+    let live = true
+    void getSetting<unknown>('gift_fx_thresholds', null).then((raw) => {
+      if (live && raw !== null && raw !== undefined) {
+        thresholdsRef.current = parseFxThresholds(raw)
+      }
+    })
+    return () => {
+      live = false
+    }
+  }, [])
 
   /* ------------------------------ floats ------------------------------ */
   const scheduleFloatRemoval = (key: string, instance: string) => {
@@ -168,15 +232,19 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
   }
 
   const pushFloat = (evt: GiftFxEvent) => {
-    const key = `${evt.senderId}:${evt.giftId}`
+    // A combo's bursts merge into ONE float with a growing xN
+    // counter, keyed by the combo; one-off gifts keep the
+    // sender-plus-gift merge they have always had.
+    const key = comboKeyOf(evt) ?? `${evt.senderId}:${evt.giftId}`
+    const add = Math.max(1, Math.floor(evt.count ?? 1))
     setFloats((prev) => {
       const existing = prev.find((f) => f.key === key)
       if (existing) {
         scheduleFloatRemoval(key, existing.instance)
-        return prev.map((f) => (f.key === key ? { ...f, count: f.count + 1, evt } : f))
+        return prev.map((f) => (f.key === key ? { ...f, count: f.count + add, evt } : f))
       }
       const rand = rng(evt.id)
-      const item: FloatItem = { key, instance: evt.id, evt, count: 1, x: Math.floor(rand() * 46) }
+      const item: FloatItem = { key, instance: evt.id, evt, count: add, x: Math.floor(rand() * 46) }
       scheduleFloatRemoval(key, item.instance)
       return [...prev, item].slice(-FLOAT_MAX)
     })
@@ -193,12 +261,37 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
   }
 
   const pushBurst = (evt: GiftFxEvent, banner = false) => {
+    // A later burst of a combo that is already playing or queued
+    // grows that entry instead of stacking a new one: the count
+    // and the coin total climb, the lane clock does not restart.
+    const ck = comboKeyOf(evt)
+    if (ck) {
+      const grow = (p: FxPlay): FxPlay => ({
+        ...p,
+        count: p.count + Math.max(1, Math.floor(evt.count ?? 1)),
+        evt: { ...p.evt, coinCost: p.evt.coinCost + evt.coinCost },
+      })
+      if (burstRef.current?.comboKey === ck) {
+        const merged = grow(burstRef.current)
+        burstRef.current = merged
+        setBurst(merged)
+        return
+      }
+      const qi = burstQ.current.findIndex((p) => p.comboKey === ck)
+      if (qi >= 0) {
+        burstQ.current[qi] = grow(burstQ.current[qi])
+        return
+      }
+    }
     const play: FxPlay = {
       evt,
       particles: makeParticles(evt.id, 12, ['✦', '♥', '✧']),
       fallers: [],
       compressed: false,
       banner,
+      count: Math.max(1, Math.floor(evt.count ?? 1)),
+      comboKey: ck,
+      startedAt: Date.now(),
     }
     if (!burstRef.current) {
       burstRef.current = play
@@ -218,6 +311,9 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
       fallers: [],
       compressed: false,
       banner: false,
+      count: Math.max(1, Math.floor(evt.count ?? 1)),
+      comboKey: null,
+      startedAt: Date.now(),
     }
     if (!stageRef.current && !takeRef.current && stageQ.current.length === 0) {
       stageRef.current = play
@@ -255,6 +351,9 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
       fallers: makeFallers(evt.id, 30),
       compressed,
       banner: false,
+      count: Math.max(1, Math.floor(evt.count ?? 1)),
+      comboKey: null,
+      startedAt: Date.now(),
     }
     if (!takeRef.current) {
       takeRef.current = play
@@ -269,24 +368,37 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
 
   useImperativeHandle(ref, () => ({
     push: (evt: GiftFxEvent) => {
-      // Owner rule (2026-10-21): only PREMIUM gifts get the animated
-      // show, like TikTok's Lion. Premium = the stage and takeover
-      // tiers (1,000 coins and up). Everything cheaper lands as a
-      // feed chip only, no pop animation.
-      if (evt.animTier === 'stage') pushStage(evt)
-      else if (evt.animTier === 'takeover') pushTakeover(evt)
-      else pushFloat(evt)
+      // A single gift plays the animation the catalog designed
+      // for it. A multi-gift burst (a combo) is judged on its
+      // total coins against the settings thresholds (defaults:
+      // float under 50, burst 50 to 499, stage 500 to 4999,
+      // takeover 5000 and up), so a combo of small gifts climbs
+      // the same ladder a single big gift does.
+      const isBurst = (evt.count ?? 1) > 1 && evt.coinCost > 0
+      const tier = isBurst
+        ? tierForCoins(evt.coinCost, thresholdsRef.current)
+        : evt.animTier
+      const scaled = tier === evt.animTier ? evt : { ...evt, animTier: tier }
+      if (tier === 'stage') pushStage(scaled)
+      else if (tier === 'takeover') pushTakeover(scaled)
+      else if (tier === 'burst') pushBurst(scaled)
+      else pushFloat(scaled)
     },
   }))
 
   /* ------------------------------ lane clocks ------------------------------ */
   useEffect(() => {
     if (!burst) return
+    // Merging a combo burst replaces the play object; the clock
+    // runs from when the play took the lane, so a growing combo
+    // never stretches its own slot.
+    const remain = Math.max(150, BURST_MS - (Date.now() - burst.startedAt))
     const t = setTimeout(() => {
       const next = burstQ.current.shift() ?? null
+      if (next) next.startedAt = Date.now()
       burstRef.current = next
       setBurst(next)
-    }, BURST_MS)
+    }, remain)
     return () => clearTimeout(t)
   }, [burst])
 
@@ -415,7 +527,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
             >
               <SenderDisc name={burst.evt.senderName} className="h-7 w-7 text-[11px]" />
               <p className="font-display text-sm font-semibold text-white">
-                {burst.evt.senderName} <span className="font-normal text-white/75">sent {burst.evt.name} · {coinsWithNgn(burst.evt.coinCost)}</span>
+                {burst.evt.senderName} <span className="font-normal text-white/75">sent {burst.evt.name}{burst.count > 1 ? ` ×${burst.count}` : ''} · {coinsWithNgn(burst.evt.coinCost)}</span>
               </p>
             </div>
           ) : (
@@ -425,7 +537,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
             >
               <SenderDisc name={burst.evt.senderName} />
               <p className="text-sm font-semibold text-white">
-                {burst.evt.senderName} <span className="font-normal text-white/80">sent {burst.evt.name} · {coinsWithNgn(burst.evt.coinCost)}</span>
+                {burst.evt.senderName} <span className="font-normal text-white/80">sent {burst.evt.name}{burst.count > 1 ? ` ×${burst.count}` : ''} · {coinsWithNgn(burst.evt.coinCost)}</span>
               </p>
             </div>
           )}
@@ -445,7 +557,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
               <SenderDisc name={stage.evt.senderName} className="h-7 w-7 text-[11px]" />
               <p className="truncate font-display text-sm font-semibold text-white">
                 {stage.evt.senderName}{' '}
-                <span className="font-normal text-white/75">sent {stage.evt.name} · {coinsWithNgn(stage.evt.coinCost)}</span>
+                <span className="font-normal text-white/75">sent {stage.evt.name}{stage.count > 1 ? ` ×${stage.count}` : ''} · {coinsWithNgn(stage.evt.coinCost)}</span>
               </p>
             </div>
           </div>
@@ -603,7 +715,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
                 animation: `giftfx-banner-down 0.4s ease-out 0.25s both, giftfx-fadeout 0.4s ease-in ${takeoverMs(take.evt, take.compressed) - 400}ms forwards`,
               }}
             >
-              {take.evt.senderName} sent a {take.evt.name.toUpperCase()} · {coinsWithNgn(take.evt.coinCost)}
+              {take.evt.senderName} sent a {take.evt.name.toUpperCase()}{take.count > 1 ? ` ×${take.count}` : ''} · {coinsWithNgn(take.evt.coinCost)}
             </p>
           </div>
         </div>

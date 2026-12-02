@@ -3,6 +3,9 @@
 import { useRef, useState } from 'react'
 import { Crown } from '@/lib/icons'
 import { FanBadge } from '@/components/social/FanBadge'
+import { VipBadge, vipTierName } from '@/components/live/VipBadge'
+
+export { vipTierName }
 
 /**
  * The floating chat over the stage (Phase 1 shell). Messages keep
@@ -14,8 +17,12 @@ import { FanBadge } from '@/components/social/FanBadge'
  * the page's list cap removes the node after that. Tap and hold
  * on the feed freezes the fade and the window until release.
  * Join notices are small chips that live 3 seconds; an Obsidian
- * or Black Label join gets the gold chip treatment. The desktop
- * rail renders the same row through ChatFeedRow, variant "plain".
+ * or Black Label join gets the gold chip treatment, and the VIP
+ * entry effects ride along: a champagne shimmer for Noir and
+ * above, a full glow for Black Label, each capped at 2.5
+ * seconds and off under prefers-reduced-motion (globals.css).
+ * The desktop rail renders the same row through ChatFeedRow,
+ * variant "plain".
  */
 export interface ChatFeedMessage {
   id: string
@@ -35,13 +42,8 @@ export interface JoinChip {
   name: string
   avatar: string | null
   gold: boolean
-}
-
-const VIP_TIER_NAMES = ['', 'Silk', 'Velvet', 'Noir', 'Obsidian', 'Black Label']
-
-export function vipTierName(tier?: number): string | null {
-  if (typeof tier !== 'number' || tier < 1 || tier > 5) return null
-  return VIP_TIER_NAMES[tier]
+  /** VIP gift tier 1..5, when known: drives the entry effect. */
+  tier?: number
 }
 
 interface ChatFeedRowProps {
@@ -54,18 +56,9 @@ interface ChatFeedRowProps {
 }
 
 export function ChatFeedRow({ m, hostId, isFan, canModerate, onModTarget, variant = 'bubble' }: ChatFeedRowProps) {
-  const vip = vipTierName(m.vipTier)
   const line = (
     <p className="pointer-events-auto text-sm leading-snug text-white">
-      {vip && (
-        <span
-          className={`mr-1 rounded-full px-1.5 py-px align-middle text-[11px] font-bold ${
-            (m.vipTier ?? 0) >= 4 ? 'bg-champagne text-live-void' : 'bg-white/20 text-white/85'
-          }`}
-        >
-          {vip}
-        </span>
-      )}
+      <VipBadge level={m.vipTier} className="mr-1" />
       {typeof m.level === 'number' && (
         <span className="mr-1 rounded-full bg-gold px-1.5 py-px align-middle text-[11px] font-bold text-charcoal">
           FAN {m.level}
@@ -136,7 +129,7 @@ export function ChatFeed({ messages, joins, hostId, fanIds, canModerate, onModTa
               key={j.key}
               className={`live-chip-in flex w-fit items-center gap-1.5 rounded-full py-1 pl-1 pr-3 backdrop-blur-sm ${
                 j.gold ? 'bg-gold/25 ring-1 ring-gold/70' : 'bg-black/50'
-              }`}
+              } ${(j.tier ?? 0) >= 3 ? 'live-join-shimmer' : ''} ${j.tier === 5 ? 'live-join-glow' : ''}`}
             >
               {j.avatar ? (
                 <img src={j.avatar} alt="" className="h-5 w-5 rounded-full object-cover" draggable={false} />

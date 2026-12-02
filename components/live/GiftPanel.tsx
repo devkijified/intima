@@ -6,6 +6,7 @@ import { GIFT_CATEGORY_CHIPS, GIFT_CATEGORY_OF, type GiftCategoryKey } from '@/l
 import { ngnForCoins } from '@/lib/utils/helpers'
 import { ChevronLeft, Star, X } from '@/lib/icons'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
+import { createClient } from '@/lib/supabase/client'
 import type { GiftCatalogItem } from './giftTypes'
 import GiftObjectIcon from './GiftObjectIcon'
 import { CoinPrice } from './CoinPrice'
@@ -13,6 +14,18 @@ import { CoinPrice } from './CoinPrice'
 type PanelTab = 'all' | 'favs' | 'recent' | 'premium' | GiftCategoryKey
 
 export type GiftSendResult = 'ok' | 'topup' | 'fail'
+
+/** One batched send: qty gifts of one kind to one recipient,
+ * with its own idempotency key and the panel's anonymous choice.
+ * anonymous is optional at the type level for send paths with no
+ * switch: omitting it lets the server apply the sender's saved
+ * gift_anonymous preference. The panel always passes its switch. */
+export interface GiftSendOptions {
+  qty: number
+  idempotencyKey: string
+  recipientId: string | null
+  anonymous?: boolean
+}
 
 interface ComboState {
   gift: GiftCatalogItem
@@ -67,18 +80,29 @@ function newIdempotencyKey(): string {
  * Recharge-style Buy coins button that swaps the sheet to the coin
  * packages in place (checkout still runs through /api/coins/buy,
  * and the parent stashes the selected gift so the room restores
- * it on return). Tap a gift to send it, TikTok style; after a
- * float or burst send, a combo button with a 4s draining ring
- * re-sends per tap with running count and spend; when the window
- * lapses, the parent posts the summary to chat. Stage and
- * takeover gifts never combo.
+ * it on return).
+ *
+ * Sending is batched into bursts: a tap counts at once on the
+ * combo counter and joins the open burst; a burst collects taps
+ * on the same gift for the same recipient for 400 ms, then sends
+ * ONE request with the tap count as qty (at most 99; the next
+ * tap opens the next burst at once) and one fresh idempotency
+ * key. Switching gift or recipient flushes the open burst first.
+ * The combo itself lives on the 4s ring: while taps keep landing
+ * inside the window the on-screen count keeps climbing across
+ * bursts, and when the window lapses the parent posts the
+ * summary to chat. The server mints the combo id the FX merge
+ * on (send_live_gift reuses it across a sender's bursts of the
+ * same gift inside 10 seconds). A "Send to" chip row appears
+ * when the room has accepted co-hosts, and the footer carries
+ * the anonymous patron switch.
  */
 export function GiftPanel({
   catalog,
   balance,
   hostName,
+  cohosts,
   giftMenu,
-  sendingId,
   initialGiftId,
   initialView,
   onSend,
@@ -90,11 +114,12 @@ export function GiftPanel({
   catalog: GiftCatalogItem[]
   balance: number | null
   hostName: string
+  /** Accepted co-hosts in the room, for the "Send to" chips. */
+  cohosts: Array<{ id: string; name: string }>
   giftMenu: Record<string, string>
-  sendingId: string | null
   initialGiftId?: string | null
   initialView?: 'gifts' | 'packages'
-  onSend: (gift: GiftCatalogItem, idempotencyKey: string) => Promise<GiftSendResult>
+  onSend: (gift: GiftCatalogItem, opts: GiftSendOptions) => Promise<GiftSendResult>
   onComboSummary: (gift: GiftCatalogItem, count: number) => void
   onBuyCoinsStart: (giftId: string | null) => void
   onBalanceRefresh?: () => Promise<number | null>
@@ -111,11 +136,63 @@ export function GiftPanel({
   const [combo, setCombo] = useState<ComboState | null>(null)
   const [buying, setBuying] = useState<string | null>(null)
   const [buyError, setBuyError] = useState('')
+  /** Who the next gifts go to: the host, or an accepted co-host. */
+  const [recipientId, setRecipientId] = useState<string | null>(null)
+  /** Anonymous patron switch; starts from the saved profile
+   * preference (profiles.gift_anonymous) once it loads. */
+  const [anonymous, setAnonymous] = useState(false)
 
   const comboRef = useRef<ComboState | null>(null)
   comboRef.current = combo
   const comboTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const tileRefs = useRef(new Map<string, HTMLButtonElement>())
+
+  /* ------------------------- burst batching ------------------------- */
+  const BURST_WINDOW_MS = 400
+  const BURST_MAX_QTY = 99
+
+  interface PendingBurst {
+    gift: GiftCatalogItem
+    recipientId: string | null
+    count: number
+    timer: ReturnType<typeof setTimeout> | null
+  }
+
+  const burstRef = useRef<PendingBurst | null>(null)
+  /** Coins committed to pending bursts and in-flight sends, so
+   * the affordability check sees taps the balance prop has not
+   * caught up with yet. */
+  const reservedRef = useRef(0)
+  const recipientRef = useRef<string | null>(null)
+  recipientRef.current = recipientId
+  const anonymousRef = useRef(false)
+  anonymousRef.current = anonymous
+  const onSendRef = useRef(onSend)
+  onSendRef.current = onSend
+
+  // The anonymous switch starts from the profile default.
+  useEffect(() => {
+    let live = true
+    ;(async () => {
+      try {
+        const supabase = createClient()
+        const { data: { user } } = await supabase.auth.getUser()
+        if (!user) return
+        const { data } = await supabase
+          .from('profiles')
+          .select('gift_anonymous')
+          .eq('id', user.id)
+          .maybeSingle()
+        const pref = (data as { gift_anonymous?: boolean } | null)?.gift_anonymous
+        if (live && typeof pref === 'boolean') setAnonymous(pref)
+      } catch {
+        /* the switch simply starts off */
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [])
 
   const menuEntries = catalog
     .filter((g) => (giftMenu[g.id] ?? '').trim().length > 0)
@@ -153,14 +230,19 @@ export function GiftPanel({
   useEffect(
     () => () => {
       if (comboTimer.current) clearTimeout(comboTimer.current)
+      // Never lose collected taps to an unmount: flush the burst.
+      flushBurst()
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   )
 
   // Closing always ends an open combo first, whichever way the user
   // closes: backdrop, X, or a drag on the sheet handle (the sheet
-  // drag habit from the map sheets, wired to the same closer).
+  // drag habit from the map sheets, wired to the same closer). The
+  // open burst flushes first so its taps are really sent.
   const handleClose = () => {
+    flushBurst()
     endCombo(true)
     onClose()
   }
@@ -174,22 +256,84 @@ export function GiftPanel({
     setTimeout(() => setBalancePulse(false), 550)
   }
 
-  const doSend = async (gift: GiftCatalogItem) => {
-    if (sendingId) return
-    if (balance !== null && gift.coin_cost > balance) {
+  /** A burst that failed takes its taps back off the combo
+   * counter: the summary must only ever claim gifts that landed. */
+  const rollbackCombo = (gift: GiftCatalogItem, qty: number) => {
+    const prev = comboRef.current
+    if (!prev || prev.gift.id !== gift.id) return
+    const count = prev.count - qty
+    if (count <= 0) {
+      endCombo(false)
+      return
+    }
+    const next: ComboState = {
+      gift,
+      count,
+      totalCoins: Math.max(0, prev.totalCoins - gift.coin_cost * qty),
+      cycle: prev.cycle,
+    }
+    comboRef.current = next
+    setCombo(next)
+  }
+
+  const sendBurst = (burst: PendingBurst) => {
+    const qty = burst.count
+    void onSendRef
+      .current(burst.gift, {
+        qty,
+        idempotencyKey: newIdempotencyKey(),
+        recipientId: burst.recipientId,
+        anonymous: anonymousRef.current,
+      })
+      .then((result) => {
+        reservedRef.current = Math.max(
+          0,
+          reservedRef.current - burst.gift.coin_cost * qty
+        )
+        if (result === 'topup') {
+          flagInsufficient(burst.gift)
+          rollbackCombo(burst.gift, qty)
+          return
+        }
+        if (result !== 'ok') {
+          rollbackCombo(burst.gift, qty)
+          return
+        }
+        setNeedTopup(false)
+        setRecent((prev) => {
+          const next = [burst.gift.id, ...prev.filter((x) => x !== burst.gift.id)].slice(0, 8)
+          writeList(RECENT_KEY, next)
+          return next
+        })
+      })
+      .catch(() => {
+        reservedRef.current = Math.max(
+          0,
+          reservedRef.current - burst.gift.coin_cost * qty
+        )
+        rollbackCombo(burst.gift, qty)
+      })
+  }
+
+  const flushBurst = () => {
+    const cur = burstRef.current
+    if (!cur) return
+    burstRef.current = null
+    if (cur.timer) clearTimeout(cur.timer)
+    sendBurst(cur)
+  }
+
+  /** One tap on a gift tile or the combo button. The tap counts
+   * on the combo counter at once; the money moves when the burst
+   * flushes, 400 ms after the burst opened. */
+  const registerTap = (gift: GiftCatalogItem) => {
+    const spendable = balance === null ? null : balance - reservedRef.current
+    if (spendable !== null && gift.coin_cost > spendable) {
       flagInsufficient(gift)
       return
     }
-    const result = await onSend(gift, newIdempotencyKey())
-    if (result === 'topup') {
-      flagInsufficient(gift)
-      return
-    }
-    if (result !== 'ok') return
-    setNeedTopup(false)
-    const nextRecent = [gift.id, ...recent.filter((x) => x !== gift.id)].slice(0, 8)
-    setRecent(nextRecent)
-    writeList(RECENT_KEY, nextRecent)
+    reservedRef.current += gift.coin_cost
+
     if (gift.anim_tier === 'float' || gift.anim_tier === 'burst') {
       const prev = comboRef.current
       const next: ComboState =
@@ -202,11 +346,34 @@ export function GiftPanel({
     } else {
       endCombo(true)
     }
+
+    const rid = recipientRef.current
+    const cur = burstRef.current
+    if (cur && cur.gift.id === gift.id && cur.recipientId === rid) {
+      cur.count += 1
+      if (cur.count >= BURST_MAX_QTY) flushBurst()
+      return
+    }
+    flushBurst()
+    const burst: PendingBurst = { gift, recipientId: rid, count: 1, timer: null }
+    burst.timer = setTimeout(() => {
+      if (burstRef.current === burst) {
+        burstRef.current = null
+        sendBurst(burst)
+      }
+    }, BURST_WINDOW_MS)
+    burstRef.current = burst
   }
 
   const tapTile = (gift: GiftCatalogItem) => {
     setSelectedId(gift.id)
-    void doSend(gift)
+    registerTap(gift)
+  }
+
+  const pickRecipient = (rid: string | null) => {
+    if (rid === recipientRef.current) return
+    flushBurst()
+    setRecipientId(rid)
   }
 
   const toggleFav = (gift: GiftCatalogItem) => {
@@ -287,7 +454,6 @@ export function GiftPanel({
   }
 
   const comboGift = combo?.gift ?? null
-  const comboBusy = !!comboGift && sendingId === comboGift.id
 
   return (
     <div className="absolute inset-0 z-30 flex flex-col justify-end">
@@ -372,6 +538,33 @@ export function GiftPanel({
               </button>
             </div>
 
+            {cohosts.length > 0 && (
+              <div className="mb-3">
+                <p className="mb-1.5 text-[11px] font-bold uppercase tracking-widest text-white/45">
+                  Send to
+                </p>
+                <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+                  {[
+                    { id: null as string | null, name: hostName },
+                    ...cohosts.map((c) => ({ id: c.id as string | null, name: c.name })),
+                  ].map((r) => (
+                    <button
+                      key={r.id ?? 'host'}
+                      onClick={() => pickRecipient(r.id)}
+                      aria-pressed={recipientId === r.id}
+                      className={`flex min-h-[40px] shrink-0 items-center rounded-full border px-3.5 py-2 text-sm font-semibold text-white transition-all active:scale-95 ${
+                        recipientId === r.id
+                          ? 'border-gold/70 bg-gold/10'
+                          : 'border-white/10 bg-white/5'
+                      }`}
+                    >
+                      {r.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {menuEntries.length > 0 && (
               <div className="mb-3">
                 <p className="mb-1.5 text-[11px] font-bold uppercase tracking-widest text-gold">
@@ -445,9 +638,8 @@ export function GiftPanel({
                         else tileRefs.current.delete(g.id)
                       }}
                       onClick={() => tapTile(g)}
-                      disabled={sendingId !== null}
                       aria-label={`Send ${g.name}, ${g.coin_cost} coins`}
-                      className={`flex min-h-[44px] w-full flex-col items-center rounded-2xl border p-3 transition-all active:scale-95 disabled:opacity-50 ${
+                      className={`flex min-h-[44px] w-full flex-col items-center rounded-2xl border p-3 transition-all active:scale-95 ${
                         shakeId === g.id ? 'giftfx-shake-tile' : ''
                       } ${
                         g.anim_tier === 'takeover'
@@ -459,15 +651,11 @@ export function GiftPanel({
                     >
                       <GiftObjectIcon giftId={g.id} size={46} />
                       <span className="mt-1 text-sm font-medium text-white">{g.name}</span>
-                      {sendingId === g.id ? (
-                        <span className="text-sm font-bold text-gold">…</span>
-                      ) : (
-                        <CoinPrice
-                          coins={g.coin_cost}
-                          className="flex flex-col items-center text-sm font-bold text-gold"
-                          twinClassName="ml-0 text-white/45"
-                        />
-                      )}
+                      <CoinPrice
+                        coins={g.coin_cost}
+                        className="flex flex-col items-center text-sm font-bold text-gold"
+                        twinClassName="ml-0 text-white/45"
+                      />
                     </button>
                     <button
                       onClick={() => toggleFav(g)}
@@ -498,9 +686,8 @@ export function GiftPanel({
 
             {combo && comboGift && (
               <button
-                onClick={() => void doSend(comboGift)}
-                disabled={comboBusy}
-                className="mt-3 flex min-h-[52px] w-full items-center justify-center gap-3 rounded-full bg-gradient-to-r from-[#C22A57] to-[#AC244D] px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-primary/40 transition-all active:scale-[0.98] disabled:opacity-60"
+                onClick={() => registerTap(comboGift)}
+                className="mt-3 flex min-h-[52px] w-full items-center justify-center gap-3 rounded-full bg-gradient-to-r from-[#C22A57] to-[#AC244D] px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-primary/40 transition-all active:scale-[0.98]"
               >
                 <span className="relative flex h-9 w-9 items-center justify-center">
                   <svg viewBox="0 0 36 36" className="absolute inset-0 h-9 w-9 -rotate-90">
@@ -530,6 +717,26 @@ export function GiftPanel({
               </button>
             )}
 
+            <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl bg-white/5 px-3.5 py-2.5 ring-1 ring-white/10">
+              <div className="min-w-0 pr-2">
+                <p className="text-sm font-semibold text-white">Anonymous patron</p>
+                <p className="text-[11px] leading-snug text-white/50">
+                  Your name stays hidden in the room. Companions still receive your gift.
+                </p>
+              </div>
+              <button
+                role="switch"
+                aria-checked={anonymous}
+                aria-label="Anonymous patron"
+                onClick={() => setAnonymous((v) => !v)}
+                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${anonymous ? 'bg-gold' : 'bg-white/20'}`}
+              >
+                <span
+                  className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${anonymous ? 'left-[22px]' : 'left-0.5'}`}
+                />
+              </button>
+            </div>
+
             <div className="mt-3 flex items-center justify-between gap-3">
               <span
                 className={`flex items-center gap-1.5 rounded-full bg-gold/15 px-3 py-2 text-sm font-bold text-gold ${balancePulse ? 'giftfx-pulse-once' : ''}`}
@@ -545,7 +752,7 @@ export function GiftPanel({
               </button>
             </div>
             <p className="mt-3 text-center text-[11px] text-white/40">
-              1 coin = ₦10 · Gifts support {hostName}
+              Gifts are paid in coins. 1 coin = ₦10. Your Companion receives half of every gift.
             </p>
           </>
         )}

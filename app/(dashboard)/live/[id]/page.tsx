@@ -19,7 +19,8 @@ import { AWAY_GRACE_SECONDS, pronounsForGender, formatCountdown } from '@/lib/li
 import { Tooltip, HelpTip } from '@/components/ui/Tooltip'
 import { useDock } from '@/components/dock/FloatingDock'
 import { GiftFxLayer, type GiftFxHandle } from '@/components/live/GiftFx'
-import { GiftPanel, type GiftSendResult } from '@/components/live/GiftPanel'
+import { GiftPanel, type GiftSendOptions, type GiftSendResult } from '@/components/live/GiftPanel'
+import { FanClubSheet } from '@/components/live/room/FanClubSheet'
 import GiftObjectIcon from '@/components/live/GiftObjectIcon'
 import { CoinPrice } from '@/components/live/CoinPrice'
 import type { GiftCatalogItem } from '@/components/live/giftTypes'
@@ -357,6 +358,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   // only ever touches the parked remote audio elements.
   const [companionOpen, setCompanionOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [fanClubOpen, setFanClubOpen] = useState(false)
   const [reportState, setReportState] = useState<'idle' | 'sending' | 'sent'>('idle')
   const [pinSeen, setPinSeen] = useState<string | null>(null)
   const [soundMuted, setSoundMuted] = useState(false)
@@ -503,7 +505,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [audienceOpen, setAudienceOpen] = useState(false)
   const [audienceTab, setAudienceTab] = useState<'gifters' | 'viewers'>('gifters')
   const [audience, setAudience] = useState<{ id: string; name: string; avatar: string | null }[]>([])
-  const [joins, setJoins] = useState<{ key: string; name: string; avatar: string | null; gold: boolean }[]>([])
+  const [joins, setJoins] = useState<{ key: string; name: string; avatar: string | null; gold: boolean; tier?: number }[]>([])
+  /** Accepted co-hosts currently publishing, for the gift
+   * panel's "Send to" chips (synced with the audience). */
+  const [cohosts, setCohosts] = useState<Array<{ id: string; name: string }>>([])
   const { sheetRef: audienceSheetRef, handleProps: audienceHandleProps } = useSheetDrag(() => setAudienceOpen(false))
   const profileCacheRef = useRef(new Map<string, { name: string; avatar: string | null }>())
   const profileFor = useCallback(
@@ -531,6 +536,21 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       const ids = [...new Set([host, me, ...room.remoteParticipants.keys()].filter((x): x is string => !!x && !isPreviewIdentity(x)))]
       const list = await Promise.all(ids.map(async (uid) => ({ id: uid, ...(await profileFor(uid)) })))
       setAudience(list)
+      // Co-hosts are the remote publishers who are not the host:
+      // only host and co-host tokens can publish, so a publishing
+      // remote participant is an accepted co-host by construction.
+      const nameById = new Map(list.map((x) => [x.id, x.name]))
+      const pubs: Array<{ id: string; name: string }> = []
+      room.remoteParticipants.forEach((p) => {
+        if (p.identity === host || isPreviewIdentity(p.identity)) return
+        const canPublish = (
+          p as { permissions?: { canPublish?: boolean } }
+        ).permissions?.canPublish
+        if (canPublish) {
+          pubs.push({ id: p.identity, name: nameById.get(p.identity) ?? 'Co-host' })
+        }
+      })
+      setCohosts(pubs)
     },
     [profileFor]
   )
@@ -541,16 +561,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       if (isPreviewIdentity(uid)) return // still at the shop window, not in the room
       const p = await profileFor(uid)
       let gold = uid === hostIdRef.current
+      let tier: number | undefined
       if (!gold) {
         const { data: st } = await supabase
           .from('gifter_stats')
           .select('level')
           .eq('user_id', uid)
           .maybeSingle()
-        gold = (((st as { level?: number } | null)?.level ?? 1) >= 4)
+        tier = ((st as { level?: number } | null)?.level ?? 1)
+        gold = tier >= 4
       }
       const key = `${uid}-${Date.now()}`
-      setJoins((prev) => [...prev.slice(-2), { key, name: p.name, avatar: p.avatar, gold }])
+      setJoins((prev) => [...prev.slice(-2), { key, name: p.name, avatar: p.avatar, gold, tier }])
       window.setTimeout(() => setJoins((prev) => prev.filter((j) => j.key !== key)), 3000)
     },
     [profileFor, supabase]
@@ -696,7 +718,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           if (participant) return
           const gift = fullCatalogRef.current.find((g) => g.id === parsed.giftId)
           if (!gift) return
-          const senderName = parsed.anon ? 'Anonymous' : (parsed.fromName ?? 'Someone')
+          // The route already masks an anonymous patron's name in
+          // the packet ("A Patron"); the anon flag is the belt and
+          // braces for packets minted before the masking landed.
+          const senderName = parsed.anon ? 'A Patron' : (parsed.fromName ?? 'Someone')
           const totalCoins = typeof parsed.coins === 'number' ? parsed.coins : gift.coin_cost
           const qty = typeof parsed.qty === 'number' && parsed.qty > 1 ? Math.floor(parsed.qty) : 1
           if (parsed.id && !seenGiftFxRef.current.has(parsed.id)) {
@@ -710,6 +735,8 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
               coinCost: totalCoins,
               senderId: parsed.fromId ?? '',
               senderName,
+              comboId: parsed.combo ?? null,
+              count: qty,
             })
           }
           pushMessage({
@@ -899,6 +926,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     audienceOpen ||
     companionOpen ||
     moreOpen ||
+    fanClubOpen ||
     showLiveEmoji
   useEffect(() => {
     setPagerLocked(pagerLocked)
@@ -2279,68 +2307,105 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     [tapLike]
   )
 
-  const sendingGiftRef = useRef<string | null>(null)
-  // One-deep queue behind the in-flight send: a tap that lands while
-  // another gift is still sending used to be dropped silently, which
-  // ate real taps during combos. The queue keeps sends strictly
-  // serialized (no double charge path) while honouring the tap.
-  const queuedGiftRef = useRef<{
+  // Gift sends run strictly one at a time through a FIFO queue:
+  // the panel's bursts can land while an earlier send is still in
+  // flight, and none of them may be dropped (a dropped burst is a
+  // tap the combo counter already claimed) or run in parallel.
+  // Each send carries its own idempotency key, so the server
+  // charges each exactly once.
+  interface QueuedGiftSend {
     gift: GiftItem
-    key?: string
+    opts: GiftSendOptions
     resolve: (r: GiftSendResult) => void
-  } | null>(null)
-  const sendGiftTracked = useCallback(
-    async (gift: GiftItem, idempotencyKey?: string): Promise<GiftSendResult> => {
-      if (sendingGiftRef.current) {
-        if (queuedGiftRef.current) return 'fail'
-        return new Promise<GiftSendResult>((resolve) => {
-          queuedGiftRef.current = { gift, key: idempotencyKey, resolve }
-        })
-      }
-      sendingGiftRef.current = gift.id
-      setSendingGift(gift.id)
+  }
+  const giftQueueRef = useRef<QueuedGiftSend[]>([])
+  const giftDrainingRef = useRef(false)
+
+  const performGiftSend = useCallback(
+    async (gift: GiftItem, opts: GiftSendOptions): Promise<GiftSendResult> => {
       try {
-        // One key per tap (the panel generates it; other send paths
-        // fall back to a fresh one here), so a retried or replayed
-        // request charges once.
-        const key =
-          idempotencyKey ??
-          (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-            ? crypto.randomUUID()
-            : uid())
         const res = await fetch('/api/live/gift', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: id, giftId: gift.id, idempotencyKey: key }),
+          body: JSON.stringify({
+            sessionId: id,
+            giftId: gift.id,
+            qty: opts.qty,
+            recipientId: opts.recipientId,
+            // Only send the flag when the caller chose one: with
+            // no flag the route falls back to the sender's saved
+            // gift_anonymous preference.
+            ...(opts.anonymous !== undefined ? { anonymous: opts.anonymous } : {}),
+            idempotencyKey: opts.idempotencyKey,
+          }),
         })
         if (res.status === 402) {
           return 'topup'
         }
         if (!res.ok) return 'fail'
-        const data = (await res.json().catch(() => null)) as { newBalance?: number | null } | null
+        const data = (await res.json().catch(() => null)) as {
+          newBalance?: number | null
+          totalCoins?: number | null
+        } | null
         if (data && typeof data.newBalance === 'number') {
           setBalance(data.newBalance)
         } else {
-          setBalance((b) => (b === null ? b : Math.max(0, b - gift.coin_cost)))
+          const spent =
+            data && typeof data.totalCoins === 'number'
+              ? data.totalCoins
+              : gift.coin_cost * opts.qty
+          setBalance((b) => (b === null ? b : Math.max(0, b - spent)))
         }
         // The server gift packet echoes our own gift back as the animation.
         return 'ok'
       } catch {
         return 'fail'
-      } finally {
-        sendingGiftRef.current = null
-        setSendingGift(null)
-        const queued = queuedGiftRef.current
-        queuedGiftRef.current = null
-        if (queued) {
-          void sendGiftTrackedRef.current(queued.gift, queued.key).then(queued.resolve)
-        }
       }
     },
     [id]
   )
-  const sendGiftTrackedRef = useRef(sendGiftTracked)
-  sendGiftTrackedRef.current = sendGiftTracked
+
+  const drainGiftQueue = useCallback(async () => {
+    if (giftDrainingRef.current) return
+    giftDrainingRef.current = true
+    try {
+      let item = giftQueueRef.current.shift()
+      while (item) {
+        setSendingGift(item.gift.id)
+        const result = await performGiftSend(item.gift, item.opts)
+        item.resolve(result)
+        item = giftQueueRef.current.shift()
+      }
+    } finally {
+      giftDrainingRef.current = false
+      setSendingGift(null)
+    }
+  }, [performGiftSend])
+  const drainGiftQueueRef = useRef(drainGiftQueue)
+  drainGiftQueueRef.current = drainGiftQueue
+
+  const sendGiftTracked = useCallback(
+    (gift: GiftItem, opts?: Partial<GiftSendOptions>): Promise<GiftSendResult> => {
+      const full: GiftSendOptions = {
+        qty: opts?.qty ?? 1,
+        recipientId: opts?.recipientId ?? null,
+        anonymous: opts?.anonymous,
+        // One key per send (the panel generates it; other send
+        // paths fall back to a fresh one here), so a retried or
+        // replayed request charges once.
+        idempotencyKey:
+          opts?.idempotencyKey ??
+          (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : uid()),
+      }
+      return new Promise<GiftSendResult>((resolve) => {
+        giftQueueRef.current.push({ gift, opts: full, resolve })
+        void drainGiftQueueRef.current()
+      })
+    },
+    []
+  )
 
   const sendGift = useCallback(
     async (gift: GiftItem) => {
@@ -3051,6 +3116,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           >
             <p className="text-sm font-bold text-white">More</p>
             <div className="mt-4 space-y-2">
+              {!isHostMe && hostId && (
+                <button
+                  onClick={() => {
+                    setMoreOpen(false)
+                    setFanClubOpen(true)
+                  }}
+                  className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white"
+                >
+                  <Heart className="h-4 w-4 shrink-0 text-champagne" />
+                  Fan club
+                </button>
+              )}
               <button
                 onClick={reportLive}
                 disabled={reportState !== 'idle'}
@@ -3099,6 +3176,21 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           followerCount={followerCount}
           onToggleFollow={toggleFollow}
           onClose={() => setCompanionOpen(false)}
+          isMember={!!myId && fanIds.has(myId)}
+          onOpenFanClub={() => {
+            setCompanionOpen(false)
+            setFanClubOpen(true)
+          }}
+        />
+      )}
+
+      {/* Fan club sheet: the viewer's fan standing and today's
+          missions with this host. */}
+      {fanClubOpen && hostId && (
+        <FanClubSheet
+          hostId={hostId}
+          hostName={hostName}
+          onClose={() => setFanClubOpen(false)}
         />
       )}
 
@@ -3568,8 +3660,8 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           catalog={catalog}
           balance={balance}
           hostName={hostName}
+          cohosts={cohosts}
           giftMenu={hostGiftMenu}
-          sendingId={sendingGift}
           initialGiftId={barGiftId ?? giftReturnId}
           initialView={giftPanelView}
           onSend={sendGiftTracked}

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
+import { ANON_PATRON_NAME } from '@/lib/live/access';
 
 /**
  * GET /api/live/leaders?sessionId=
@@ -11,6 +12,14 @@ import { createClient as createServiceClient } from '@supabase/supabase-js';
  * themselves; this endpoint does it with the service client and
  * returns only names, avatars, levels, and totals. Auth required.
  * Cached briefly: the board also updates live from gift packets.
+ *
+ * Anonymous gifts are totalled per real sender for the rank math
+ * but displayed masked: the entry is named "A Patron", carries no
+ * avatar, and its userId is a synthetic per-response key, so an
+ * anonymous patron's identity never leaves this endpoint. A
+ * sender's public gifts keep their normal named entry; the two
+ * never merge, so the named total can never reveal the masked
+ * one.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -32,21 +41,31 @@ export async function GET(req: NextRequest) {
 
     const { data: txs, error: txErr } = await service
       .from('gift_transactions')
-      .select('sender_id, coin_cost')
+      .select('sender_id, coin_cost, anonymous')
       .eq('session_id', sessionId)
       .order('created_at', { ascending: false })
       .limit(5000);
     if (txErr) throw txErr;
 
+    // Two buckets per sender: public gifts under their name, and
+    // anonymous gifts under a masked key. Both total exactly; the
+    // masked bucket is keyed by the real id only inside this
+    // request, for the rank math.
     const totals = new Map<string, { coins: number; gifts: number }>();
-    for (const t of (txs ?? []) as { sender_id: string; coin_cost: number }[]) {
-      const cur = totals.get(t.sender_id) ?? { coins: 0, gifts: 0 };
+    const anonTotals = new Map<string, { coins: number; gifts: number }>();
+    for (const t of (txs ?? []) as {
+      sender_id: string;
+      coin_cost: number;
+      anonymous?: boolean | null;
+    }[]) {
+      const bucket = t.anonymous ? anonTotals : totals;
+      const cur = bucket.get(t.sender_id) ?? { coins: 0, gifts: 0 };
       cur.coins += t.coin_cost;
       cur.gifts += 1;
-      totals.set(t.sender_id, cur);
+      bucket.set(t.sender_id, cur);
     }
 
-    const ids = [...totals.keys()];
+    const ids = [...new Set([...totals.keys(), ...anonTotals.keys()])];
     if (ids.length === 0) {
       return NextResponse.json(
         { leaders: [] },
@@ -69,15 +88,26 @@ export async function GET(req: NextRequest) {
       levels.set(s.user_id, s.level);
     }
 
-    const leaders = ids
-      .map((id) => ({
-        userId: id,
-        name: names.get(id) ?? 'Someone',
-        coins: totals.get(id)!.coins,
-        gifts: totals.get(id)!.gifts,
-        level: levels.get(id) ?? 1,
-        avatar: avatars.get(id) ?? null,
-      }))
+    const named = [...totals.keys()].map((id) => ({
+      userId: id,
+      name: names.get(id) ?? 'Someone',
+      coins: totals.get(id)!.coins,
+      gifts: totals.get(id)!.gifts,
+      level: levels.get(id) ?? 1,
+      avatar: avatars.get(id) ?? null,
+    }));
+    // Masked entries: no name, no avatar, no real id. The level
+    // (the VIP tier) still shows, as the pack asks: an anonymous
+    // patron appears as "A Patron" with their tier.
+    const masked = [...anonTotals.keys()].map((id, i) => ({
+      userId: `patron-${i + 1}`,
+      name: ANON_PATRON_NAME,
+      coins: anonTotals.get(id)!.coins,
+      gifts: anonTotals.get(id)!.gifts,
+      level: levels.get(id) ?? 1,
+      avatar: null as string | null,
+    }));
+    const leaders = [...named, ...masked]
       .sort((a, b) => b.coins - a.coins)
       .slice(0, 10);
 

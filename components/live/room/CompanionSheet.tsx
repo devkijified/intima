@@ -21,6 +21,11 @@ interface CompanionSheetProps {
   followerCount: number | null
   onToggleFollow: () => void
   onClose: () => void
+  /** The viewer already belongs to her fan club: the fan club
+   * button then opens the in-room Fan Club sheet (standing and
+   * missions) instead of the join screen. */
+  isMember?: boolean
+  onOpenFanClub?: () => void
 }
 
 export function CompanionSheet({
@@ -32,6 +37,8 @@ export function CompanionSheet({
   followerCount,
   onToggleFollow,
   onClose,
+  isMember,
+  onOpenFanClub,
 }: CompanionSheetProps) {
   const supabase = createClient()
   const [bio, setBio] = useState<string | null>(null)
@@ -100,14 +107,22 @@ export function CompanionSheet({
               {following ? 'Following' : 'Follow'}
             </button>
           )}
-          {hostId && (
-            <Link
-              href={`/companion/${hostId}`}
-              className="flex min-h-[44px] flex-1 items-center justify-center rounded-full border border-champagne/60 py-2.5 text-sm font-bold text-champagne active:scale-[0.98]"
-            >
-              Join the fan club
-            </Link>
-          )}
+          {hostId &&
+            (isMember && onOpenFanClub && !isSelf ? (
+              <button
+                onClick={onOpenFanClub}
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-full border border-champagne/60 py-2.5 text-sm font-bold text-champagne active:scale-[0.98]"
+              >
+                Your fan club
+              </button>
+            ) : (
+              <Link
+                href={`/companion/${hostId}`}
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-full border border-champagne/60 py-2.5 text-sm font-bold text-champagne active:scale-[0.98]"
+              >
+                Join the fan club
+              </Link>
+            ))}
         </div>
       </div>
     </div>

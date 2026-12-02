@@ -3,6 +3,11 @@ import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { DataPacket_Kind, RoomServiceClient } from 'livekit-server-sdk';
 import { LIVE_COPY } from '@/lib/live/copy';
+import { serviceDb } from '@/lib/supabase/service';
+import { ANON_PATRON_NAME, stampHeartMeMission } from '@/lib/live/access';
+
+/** The gift id of the 1 coin fan gift (gift_catalog, migration 093). */
+const HEART_ME_GIFT_ID = 'heart-me';
 
 /**
  * POST /api/live/gift
@@ -153,12 +158,34 @@ export async function POST(req: NextRequest) {
         .maybeSingle(),
       service
         .from('live_sessions')
-        .select('livekit_room')
+        .select('livekit_room, provider_id')
         .eq('id', sessionId)
         .maybeSingle(),
     ]);
     const senderName =
       (sender as { display_name?: string } | null)?.display_name ?? 'Someone';
+    // Anonymous patron: the identity is masked in the packet
+    // itself, so every surface the packet drives (FX, floating
+    // gift lines) shows "A Patron" and never the real name. The
+    // sender id stays: it is the LiveKit identity every client
+    // already sees, and the sender's own screen uses it to mark
+    // the gift as theirs.
+    const packetName = result.anonymous ? ANON_PATRON_NAME : senderName;
+
+    // A Heart Me joins the sender to the host's fan team: stamp
+    // today's mission on the fan row. Best effort only, the gift
+    // has already landed and must never fail on the stamp.
+    if (giftId === HEART_ME_GIFT_ID) {
+      const hostId =
+        (session as { provider_id?: string } | null)?.provider_id ?? null;
+      if (hostId) {
+        try {
+          await stampHeartMeMission(serviceDb(), hostId, user.id);
+        } catch (e) {
+          console.error('[live/gift] heart-me stamp failed', e);
+        }
+      }
+    }
 
     // Broadcast the gift to the room. Server-sent data packets
     // arrive with no participant, which is how clients know the
@@ -183,7 +210,7 @@ export async function POST(req: NextRequest) {
         giftId,
         coins: result.total_coins,
         fromId: user.id,
-        fromName: senderName,
+        fromName: packetName,
         fromTier: result.gifter_tier,
         fromLevel: result.gifter_level,
         anon: result.anonymous,

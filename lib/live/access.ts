@@ -10,6 +10,9 @@ import { serviceDb } from '@/lib/supabase/service';
 
 export type ServiceClient = ReturnType<typeof serviceDb>;
 
+/** How an anonymous patron is named everywhere a gift shows its sender. */
+export const ANON_PATRON_NAME = 'A Patron';
+
 /** Ticket price bounds in coins, tunable from platform_settings. */
 export const TICKET_MIN_COINS_DEFAULT = 10;
 export const TICKET_MAX_COINS_DEFAULT = 100000;
@@ -228,6 +231,35 @@ export function fanLevelForPoints(points: number, isSubscriber: boolean): number
   return Math.max(level, 1);
 }
 
+/**
+ * Where a fan stands on the ladder: the level, the points floor
+ * the level started at, and the next threshold (null at the top
+ * of the ladder, or when the subscriber floor already puts the
+ * fan at level 10). Mirrors fanLevelForPoints exactly.
+ */
+export function fanProgress(
+  points: number,
+  isSubscriber: boolean
+): {
+  level: number;
+  floor: number;
+  nextAt: number | null;
+  toNext: number | null;
+} {
+  const level = fanLevelForPoints(points, isSubscriber);
+  const floor = FAN_LEVEL_THRESHOLDS[level - 1] ?? 0;
+  const nextAt =
+    level < FAN_LEVEL_THRESHOLDS.length
+      ? FAN_LEVEL_THRESHOLDS[level]
+      : null;
+  return {
+    level,
+    floor,
+    nextAt,
+    toNext: nextAt === null ? null : Math.max(0, nextAt - points),
+  };
+}
+
 export type FanPointKind = 'comments' | 'watch';
 
 /** Daily caps: 20 comment points and 30 watch points per day. */
@@ -284,6 +316,48 @@ export async function awardFanPoints(
   );
   if (error) throw error;
   return { awarded, points, level };
+}
+
+/**
+ * Stamp today's Heart Me mission for a fan: sending the heart-me
+ * gift joins the sender to the host's fan team for the day. The
+ * marker lives in the same daily_missions jsonb the point caps
+ * use, under 'heart_me_YYYY-MM-DD'. Points and level are read
+ * fresh and written back untouched (send_live_gift has just
+ * advanced them); a missing row starts at zero so the stamp can
+ * never lose a send.
+ */
+export async function stampHeartMeMission(
+  service: ServiceClient,
+  hostId: string,
+  userId: string
+): Promise<void> {
+  const today = new Date().toISOString().slice(0, 10);
+  const missionKey = `heart_me_${today}`;
+
+  const { data: row } = await service
+    .from('fan_points')
+    .select('points, level, daily_missions')
+    .eq('host_id', hostId)
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  const missions =
+    (row?.daily_missions as Record<string, unknown> | null) ?? {};
+  if (missions[missionKey]) return;
+
+  const { error } = await service.from('fan_points').upsert(
+    {
+      host_id: hostId,
+      user_id: userId,
+      points: (row?.points as number | undefined) ?? 0,
+      level: (row?.level as number | undefined) ?? 1,
+      daily_missions: { ...missions, [missionKey]: 1 },
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'host_id,user_id' }
+  );
+  if (error) throw error;
 }
 
 export interface SenderDisplay {

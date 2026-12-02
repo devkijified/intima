@@ -17,7 +17,11 @@ export interface GiftCatalogItem {
 }
 
 /** One gift event as the FX engine consumes it (built from a
- * server 'gift' data packet plus the resolved catalog entry). */
+ * server 'gift' data packet plus the resolved catalog entry).
+ * coinCost is the burst total (unit price times qty), which is
+ * what the FX scale is judged on. comboId groups the bursts of
+ * one continuous combo so the FX can grow a single entry;
+ * count is how many gifts this one event carries. */
 export interface GiftFxEvent {
   id: string
   giftId: string
@@ -27,4 +31,6 @@ export interface GiftFxEvent {
   coinCost: number
   senderId: string
   senderName: string
+  comboId?: string | null
+  count?: number
 }
