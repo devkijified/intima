@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
 import { LIVE_COPY } from '@/lib/live/copy';
+import { publishToRoom, removeFromRoom, roomNameFor } from '@/lib/live/server';
 
 /**
  * POST /api/live/moderate
@@ -11,13 +12,22 @@ import { LIVE_COPY } from '@/lib/live/copy';
  *         pinnedText?, slowModeSeconds?, blockedWords? }.
  *
  * Authorization: the host (live_sessions.provider_id) can do everything.
- * Appointed moderators (stream_moderators) can only mute viewers and
- * delete messages. Host-only actions: appoint_mod, remove_mod, set_pin,
- * set_slow, set_blocked_words.
+ * Appointed moderators (stream_moderators) can only mute viewers,
+ * delete messages, kick, and ban for the session. Host-only actions:
+ * appoint_mod, remove_mod, set_pin, set_slow, set_blocked_words,
+ * ban_all, unban.
  *
- * Deleting a message: chat travels as LiveKit data packets, so no server
- * can pull a packet back. Deletion writes a row to live_chat_deletions
- * and every client subscribed via Realtime hides that message id.
+ * Deleting a message: chat travels as server-published LiveKit
+ * data packets, so no server can pull a packet back. Deletion
+ * writes a row to live_chat_deletions and every client subscribed
+ * via Realtime hides that message id; the live_chat_log row is
+ * flagged deleted so history never serves it again, and a 'system'
+ * delete packet goes out for clients listening on the data channel.
+ *
+ * Kick and bans write live_bans rows (the same table the token
+ * route and chat route enforce) and remove the participant from
+ * the room through the room service, so a ban takes effect at
+ * once instead of at the next join.
  */
 const HOST_ONLY = new Set([
   'appoint_mod',
@@ -25,8 +35,15 @@ const HOST_ONLY = new Set([
   'set_pin',
   'set_slow',
   'set_blocked_words',
+  'ban_all',
+  'unban',
 ]);
-const MOD_ALLOWED = new Set(['mute_viewer', 'delete_message']);
+const MOD_ALLOWED = new Set([
+  'mute_viewer',
+  'delete_message',
+  'kick',
+  'ban_session',
+]);
 
 export async function POST(req: NextRequest) {
   try {
@@ -52,12 +69,13 @@ export async function POST(req: NextRequest) {
 
     const { data: session } = await service
       .from('live_sessions')
-      .select('id, provider_id')
+      .select('id, provider_id, livekit_room')
       .eq('id', sessionId)
       .single();
     if (!session) {
       return NextResponse.json({ error: 'Stream not found' }, { status: 404 });
     }
+    const roomName = roomNameFor(session);
 
     const isHost = session.provider_id === user.id;
     let isMod = false;
@@ -97,10 +115,103 @@ export async function POST(req: NextRequest) {
       if (!body.messageId) {
         return NextResponse.json({ error: 'messageId required' }, { status: 400 });
       }
+      const messageId = String(body.messageId);
       const { error } = await service.from('live_chat_deletions').upsert(
-        { session_id: sessionId, message_id: String(body.messageId), created_by: user.id },
+        { session_id: sessionId, message_id: messageId, created_by: user.id },
         { onConflict: 'session_id,message_id' }
       );
+      if (error) throw error;
+      // Flag the recorded message so chat history never serves it
+      // again, and tell the room on the data channel too.
+      await service
+        .from('live_chat_log')
+        .update({ deleted: true })
+        .eq('session_id', sessionId)
+        .eq('message_id', messageId);
+      try {
+        await publishToRoom(roomName, 'system', {
+          topic: 'system',
+          type: 'delete',
+          messageId,
+        });
+      } catch (e) {
+        console.error('[live/moderate] delete packet failed', e);
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === 'kick' || action === 'ban_session' || action === 'ban_all') {
+      const target = await resolveTarget();
+      if (!target) {
+        return NextResponse.json({ error: 'Target user not found' }, { status: 400 });
+      }
+      if (target === session.provider_id) {
+        return NextResponse.json({ error: 'The host cannot be removed' }, { status: 400 });
+      }
+      const scope = action === 'ban_all' ? 'all' : 'session';
+      const reason =
+        action === 'kick' ? 'kick' : action === 'ban_all' ? 'ban_all' : 'ban_session';
+      if (scope === 'session') {
+        const { error } = await service.from('live_bans').upsert(
+          {
+            host_id: session.provider_id,
+            user_id: target,
+            scope,
+            session_id: sessionId,
+            reason,
+          },
+          { onConflict: 'host_id,user_id,scope,session_id' }
+        );
+        if (error) throw error;
+      } else {
+        // scope 'all' rows carry a null session_id, which the
+        // unique index treats as distinct, so check first instead
+        // of upserting.
+        const { data: existing } = await service
+          .from('live_bans')
+          .select('id')
+          .eq('host_id', session.provider_id)
+          .eq('user_id', target)
+          .eq('scope', 'all')
+          .limit(1);
+        if (!existing || existing.length === 0) {
+          const { error } = await service.from('live_bans').insert({
+            host_id: session.provider_id,
+            user_id: target,
+            scope: 'all',
+            session_id: null,
+            reason,
+          });
+          if (error) throw error;
+        }
+      }
+      // Eject them now; the ban row keeps them out at the token
+      // and chat gates. A failed removal never fails the ban: the
+      // row is already written.
+      try {
+        await removeFromRoom(roomName, target);
+      } catch (e) {
+        console.error('[live/moderate] removeParticipant failed', e);
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === 'unban') {
+      const target = await resolveTarget();
+      if (!target) {
+        return NextResponse.json({ error: 'Target user not found' }, { status: 400 });
+      }
+      let query = service
+        .from('live_bans')
+        .delete()
+        .eq('host_id', session.provider_id)
+        .eq('user_id', target);
+      if (body.scope === 'session') {
+        query = query.eq('scope', 'session').eq('session_id', sessionId);
+      } else if (body.scope === 'all') {
+        query = query.eq('scope', 'all');
+      }
+      const { error } = await query;
       if (error) throw error;
       return NextResponse.json({ ok: true });
     }

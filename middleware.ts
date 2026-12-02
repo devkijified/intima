@@ -29,6 +29,14 @@ function clientIp(request: NextRequest): string {
 }
 
 export async function middleware(request: NextRequest) {
+  // The LiveKit webhook authenticates by signature, not by
+  // session, and LiveKit's servers can send more events in a
+  // minute than the per-IP bucket allows. It skips the limiter
+  // and the session refresh entirely.
+  if (request.nextUrl.pathname === '/api/livekit/webhook') {
+    return NextResponse.next()
+  }
+
   const ip = clientIp(request)
   const now = Date.now()
 

@@ -209,10 +209,11 @@ export async function POST(req: NextRequest) {
       room: roomName,
       canPublish: isHostToken || role === 'publisher',
       canSubscribe: true,
-      // Wave 3: server relay lands, then canPublishData goes false.
-      // Chat and likes still ride the client data path until then,
-      // so viewers keep data publish in this wave.
-      canPublishData: !isPreview,
+      // Settled: the server relay is authoritative. Only the host
+      // and publishers (co-hosts) may publish data at all (the
+      // host pin); viewers send chat and likes through the API
+      // routes, which validate and broadcast server-side.
+      canPublishData: isHostToken || role === 'publisher',
       // The host presents with camera and microphone only: no
       // screen share source on a phone-first stage.
       ...(isHostToken

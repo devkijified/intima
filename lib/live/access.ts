@@ -1,0 +1,298 @@
+import { serviceDb } from '@/lib/supabase/service';
+
+/**
+ * Shared live-room access and fan-points helpers for API routes.
+ * The access gate mirrors /api/live/token exactly, so a route
+ * never lets someone chat, read history, or earn points in a room
+ * they could not have joined. Server-only: every query runs on
+ * the service client after the route has authenticated the user.
+ */
+
+export type ServiceClient = ReturnType<typeof serviceDb>;
+
+export interface LiveGateSession {
+  id: string;
+  provider_id: string;
+  status: string;
+  is_public: boolean | null;
+  price_ngn: number | null;
+  access_mode: string | null;
+  livekit_room: string | null;
+}
+
+export interface LiveAccess {
+  allowed: boolean;
+  isHost: boolean;
+  isCohost: boolean;
+  isModerator: boolean;
+  isSubscriber: boolean;
+  hasTicket: boolean;
+  hasConnection: boolean;
+}
+
+/**
+ * Effective fan club subscription: same rule as /api/subscriptions
+ * and the token route, 'active', or 'cancelled' with the paid
+ * period still running.
+ */
+export async function hasEffectiveSubscription(
+  service: ServiceClient,
+  userId: string,
+  providerId: string
+): Promise<boolean> {
+  const { data: subs } = await service
+    .from('subscriptions')
+    .select('status, current_period_end')
+    .eq('subscriber_id', userId)
+    .eq('provider_id', providerId)
+    .order('created_at', { ascending: false })
+    .limit(5);
+  const nowMs = Date.now();
+  return (subs ?? []).some(
+    (s: { status: string; current_period_end: string }) =>
+      s.status === 'active' ||
+      (s.status === 'cancelled' &&
+        new Date(s.current_period_end).getTime() > nowMs)
+  );
+}
+
+/**
+ * Resolve what the caller is to this room and whether they may be
+ * in it at all. Mirrors the token route: the host is always in; a
+ * fans (Premium) room admits only the host, an accepted co-host,
+ * an appointed moderator, or an effective subscriber; a paid room
+ * (price set, not public) admits an active connection, an
+ * effective subscriber, or a ticket holder; a public room admits
+ * anyone signed in.
+ */
+export async function resolveLiveAccess(
+  service: ServiceClient,
+  session: LiveGateSession,
+  userId: string
+): Promise<LiveAccess> {
+  const isHost = session.provider_id === userId;
+  const base: LiveAccess = {
+    allowed: isHost,
+    isHost,
+    isCohost: false,
+    isModerator: false,
+    isSubscriber: false,
+    hasTicket: false,
+    hasConnection: false,
+  };
+  if (isHost) return base;
+
+  const [cohost, mod, ticket, conn, isSubscriber] = await Promise.all([
+    service
+      .from('live_cohosts')
+      .select('id')
+      .eq('session_id', session.id)
+      .eq('cohost_id', userId)
+      .eq('status', 'accepted')
+      .maybeSingle(),
+    service
+      .from('stream_moderators')
+      .select('id')
+      .eq('session_id', session.id)
+      .eq('moderator_id', userId)
+      .maybeSingle(),
+    service
+      .from('live_tickets')
+      .select('id')
+      .eq('session_id', session.id)
+      .eq('user_id', userId)
+      .maybeSingle(),
+    service
+      .from('connections')
+      .select('id')
+      .eq('client_id', userId)
+      .eq('provider_id', session.provider_id)
+      .eq('status', 'active')
+      .limit(1)
+      .maybeSingle(),
+    hasEffectiveSubscription(service, userId, session.provider_id),
+  ]);
+
+  const access: LiveAccess = {
+    ...base,
+    isCohost: !!cohost.data,
+    isModerator: !!mod.data,
+    isSubscriber,
+    hasTicket: !!ticket.data,
+    hasConnection: !!conn.data,
+  };
+
+  if (session.access_mode === 'fans') {
+    access.allowed =
+      access.isCohost || access.isModerator || access.isSubscriber;
+  } else if (
+    !session.is_public &&
+    (session.price_ngn ?? 0) > 0
+  ) {
+    access.allowed =
+      access.hasConnection || access.isSubscriber || access.hasTicket;
+  } else {
+    access.allowed = true;
+  }
+  return access;
+}
+
+/**
+ * A live_bans row for this host and caller (scope 'all', or scope
+ * 'session' for this session) bars the caller. Same rule as the
+ * token route; fails open on a lookup error so a broken ban check
+ * never locks a whole audience out of chat.
+ */
+export async function isBannedFromLive(
+  service: ServiceClient,
+  providerId: string,
+  userId: string,
+  sessionId: string
+): Promise<boolean> {
+  try {
+    const { data: bans, error } = await service
+      .from('live_bans')
+      .select('id')
+      .eq('host_id', providerId)
+      .eq('user_id', userId)
+      .or(`scope.eq.all,and(scope.eq.session,session_id.eq.${sessionId})`)
+      .limit(1);
+    return !error && !!bans && bans.length > 0;
+  } catch (e) {
+    console.error('[live/access] ban check failed, allowing', e);
+    return false;
+  }
+}
+
+/**
+ * Fan level ladder, identical to send_live_gift in migration 093:
+ * the level is how many thresholds the points reach, and an
+ * effective subscriber is floored at level 10.
+ */
+const FAN_LEVEL_THRESHOLDS = [
+  0, 100, 500, 2000, 5000, 15000, 40000, 100000, 250000, 500000,
+];
+
+export function fanLevelForPoints(points: number, isSubscriber: boolean): number {
+  let level = 0;
+  for (const t of FAN_LEVEL_THRESHOLDS) {
+    if (points >= t) level += 1;
+  }
+  if (isSubscriber) level = Math.max(level, 10);
+  return Math.max(level, 1);
+}
+
+export type FanPointKind = 'comments' | 'watch';
+
+/** Daily caps: 20 comment points and 30 watch points per day. */
+const FAN_DAILY_CAPS: Record<FanPointKind, number> = {
+  comments: 20,
+  watch: 30,
+};
+
+/**
+ * Award fan points with a per-day cap tracked in the row's
+ * daily_missions jsonb under '<kind>_YYYY-MM-DD' (the count of
+ * points of that kind already awarded that day). Points and level
+ * are updated on the fan_points row for (host, fan).
+ */
+export async function awardFanPoints(
+  service: ServiceClient,
+  hostId: string,
+  userId: string,
+  kind: FanPointKind,
+  rawPoints: number
+): Promise<{ awarded: number; points: number; level: number }> {
+  const today = new Date().toISOString().slice(0, 10);
+  const missionKey = `${kind}_${today}`;
+
+  const { data: row } = await service
+    .from('fan_points')
+    .select('points, daily_missions')
+    .eq('host_id', hostId)
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  const missions =
+    (row?.daily_missions as Record<string, unknown> | null) ?? {};
+  const alreadyToday =
+    typeof missions[missionKey] === 'number'
+      ? (missions[missionKey] as number)
+      : 0;
+  const room = Math.max(0, FAN_DAILY_CAPS[kind] - alreadyToday);
+  const awarded = Math.max(0, Math.min(Math.floor(rawPoints), room));
+  const points = (row?.points ?? 0) + awarded;
+  const isSubscriber = await hasEffectiveSubscription(service, userId, hostId);
+  const level = fanLevelForPoints(points, isSubscriber);
+
+  const { error } = await service.from('fan_points').upsert(
+    {
+      host_id: hostId,
+      user_id: userId,
+      points,
+      level,
+      daily_missions: { ...missions, [missionKey]: alreadyToday + awarded },
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'host_id,user_id' }
+  );
+  if (error) throw error;
+  return { awarded, points, level };
+}
+
+export interface SenderDisplay {
+  name: string;
+  avatar: string | null;
+  /** gifter_stats level: the VIP tier number. */
+  tier: number;
+  /** fan_points level with this host (what the FAN chip shows). */
+  fanLevel: number;
+  /** Effective fan club subscriber of the host (the fan badge). */
+  fan: boolean;
+}
+
+/**
+ * Resolve a chat sender's display from the database, never from
+ * the request: profile name and avatar, VIP tier from
+ * gifter_stats, fan level from fan_points, fan badge from an
+ * effective subscription.
+ */
+export async function resolveSenderDisplay(
+  service: ServiceClient,
+  hostId: string,
+  userId: string
+): Promise<SenderDisplay> {
+  const [prof, stats, fanRow, fan] = await Promise.all([
+    service
+      .from('profiles')
+      .select('display_name, full_name, avatar_url')
+      .eq('id', userId)
+      .maybeSingle(),
+    service
+      .from('gifter_stats')
+      .select('level')
+      .eq('user_id', userId)
+      .maybeSingle(),
+    service
+      .from('fan_points')
+      .select('level')
+      .eq('host_id', hostId)
+      .eq('user_id', userId)
+      .maybeSingle(),
+    hasEffectiveSubscription(service, userId, hostId),
+  ]);
+  const p = prof.data as {
+    display_name: string | null;
+    full_name: string | null;
+    avatar_url: string | null;
+  } | null;
+  return {
+    name: p?.display_name || p?.full_name || 'Guest',
+    avatar: p?.avatar_url ?? null,
+    tier: (stats.data?.level as number | undefined) ?? 1,
+    fanLevel:
+      (fanRow.data?.level as number | undefined) ??
+      (fan ? 10 : 1),
+    fan,
+  };
+}

@@ -528,6 +528,14 @@ export default function StreamRoomPage() {
           id?: string
           level?: number
           n?: number
+          uid?: string
+          avatar?: string | null
+          tier?: number
+          fan?: boolean
+          total?: number
+          delta?: number
+          type?: string
+          text?: string
           giftId?: string
           qty?: number
           coins?: number
@@ -537,6 +545,19 @@ export default function StreamRoomPage() {
           fromTier?: string | null
           anon?: boolean
           to?: string
+        }
+        // Server-authoritative topics: chat, gift, likes, goal and
+        // match packets are authored by the server and arrive with
+        // no participant. The same topic carrying a participant is
+        // a client forgery (viewer tokens cannot publish data at
+        // all now, so this is belt and braces) and is dropped. The
+        // one client-authored topic left is the host's own pin.
+        const serverOnlyTopics: (string | undefined)[] = [CHAT_TOPIC, GIFT_TOPIC, LIKE_TOPIC, 'goal', 'match']
+        if (participant && serverOnlyTopics.includes(parsed.topic)) return
+        if (participant && parsed.topic === 'pin' && participant.identity !== hostIdRef.current) return
+        if (parsed.topic === 'pin') {
+          if (typeof parsed.text === 'string') setPinnedText(parsed.text || null)
+          return
         }
         if (parsed.topic === GIFT_TOPIC) {
           // Gift packets are server-authored only: LiveKit delivers
@@ -575,13 +596,22 @@ export default function StreamRoomPage() {
           return
         }
         if (parsed.topic === LIKE_TOPIC) {
-          const n = Math.min(Math.max(Math.floor(parsed.n ?? 1), 1), 20)
-          setLikes((l) => l + n)
+          // Server packets carry the authoritative total (and the
+          // delta that produced it); render the total, never a
+          // locally incremented guess. Older packets with only a
+          // delta still land.
+          if (typeof parsed.total === 'number') {
+            const total = parsed.total
+            setLikes((l) => Math.max(l, total))
+          } else {
+            const n = Math.min(Math.max(Math.floor(parsed.delta ?? parsed.n ?? 1), 1), 20)
+            setLikes((l) => l + n)
+          }
           addHearts(1)
           return
         }
         if (parsed.topic === CHAT_TOPIC && parsed.body) {
-          const sid = participant?.identity
+          const sid = parsed.uid ?? participant?.identity
           if (sid && blockedRef.current.has(sid)) return
           const mid = parsed.id ?? uid()
           if (deletedRef.current.has(mid)) return
@@ -612,44 +642,50 @@ export default function StreamRoomPage() {
     }, 1400)
   }, [])
 
-  const spawnHearts = useCallback(
-    (n: number) => {
-      addHearts(n)
-      setLikes((l) => l + n)
-    },
-    [addHearts]
-  )
-
-  // Likes are shared with the whole room: own taps count locally at
-  // once and are broadcast in small batches on the data channel, so
-  // every viewer and the host watch the same running total climb.
+  // Likes are shared with the whole room through the server: own
+  // taps float hearts locally at once and batch into one
+  // /api/live/like call per second (at most 15 taps per call). The
+  // route bumps the recorded total and broadcasts it, and the
+  // count every screen shows is that total, never a local guess.
   const likePendingRef = useRef(0)
   const likeTimerRef = useRef<number | null>(null)
   const flushLikes = useCallback(() => {
     likeTimerRef.current = null
-    const n = likePendingRef.current
-    likePendingRef.current = 0
-    if (n <= 0) return
-    const room = roomRef.current
-    if (!room) return
-    const payload = new TextEncoder().encode(JSON.stringify({ topic: LIKE_TOPIC, n }))
+    const pending = likePendingRef.current
+    if (pending <= 0) return
+    const n = Math.min(pending, 15)
+    likePendingRef.current = pending - n
+    if (likePendingRef.current > 0) {
+      likeTimerRef.current = window.setTimeout(flushLikes, 1000)
+    }
     void (async () => {
       try {
-        await room.localParticipant.publishData(payload, { reliable: false })
+        const res = await fetch('/api/live/like', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: id, n }),
+        })
+        if (res.ok) {
+          const j = (await res.json().catch(() => ({}))) as { total?: number | null }
+          if (typeof j.total === 'number') {
+            const total = j.total
+            setLikes((l) => Math.max(l, total))
+          }
+        }
       } catch {
         /* a lost like batch is not worth an error */
       }
     })()
-  }, [])
+  }, [id])
   const tapLike = useCallback(
     (n: number) => {
-      spawnHearts(n)
+      addHearts(n)
       likePendingRef.current += n
       if (likeTimerRef.current === null) {
-        likeTimerRef.current = window.setTimeout(flushLikes, 900)
+        likeTimerRef.current = window.setTimeout(flushLikes, 1000)
       }
     },
-    [spawnHearts, flushLikes]
+    [addHearts, flushLikes]
   )
 
   // Discovery rail (desktop): other rooms live right now, refreshed
@@ -1141,7 +1177,7 @@ export default function StreamRoomPage() {
 
       const { data: session } = await supabase
         .from('live_sessions')
-        .select('id, provider_id, title, price_ngn, status, pinned_text, slow_mode_seconds, blocked_words')
+        .select('id, provider_id, title, price_ngn, status, pinned_text, slow_mode_seconds, blocked_words, like_count')
         .eq('id', id)
         .maybeSingle()
       if (cancelled) return
@@ -1160,6 +1196,7 @@ export default function StreamRoomPage() {
       const amHost = wantsHost && user.id === session.provider_id
       myRoleRef.current = amHost ? 'host' : 'viewer'
       setPinnedText(session.pinned_text ?? null)
+      setLikes(Number(session.like_count ?? 0) || 0)
       setPinDraft(session.pinned_text ?? '')
       setSlowSel(session.slow_mode_seconds ?? 0)
       setBlockedDraft((session.blocked_words ?? []).join(', '))
@@ -1267,6 +1304,34 @@ export default function StreamRoomPage() {
         return
       }
       const { token, url } = (await tokenRes.json()) as { token: string; url: string; room: string }
+
+      // Chat history: the last 30 recorded messages, so a late
+      // joiner lands in a conversation instead of an empty room.
+      // Best effort: a history failure never blocks joining.
+      try {
+        const hRes = await fetch(`/api/live/chat/history?sessionId=${encodeURIComponent(id)}`)
+        if (hRes.ok) {
+          const hj = (await hRes.json()) as {
+            messages?: { id: string; uid: string; name?: string; body?: string; level?: number }[]
+          }
+          if (!cancelled && Array.isArray(hj.messages)) {
+            const seeded: ChatMsg[] = hj.messages.map((m) => ({
+              id: m.id,
+              name: m.name ?? 'Guest',
+              body: String(m.body ?? '').slice(0, 200),
+              mine: m.uid === user.id,
+              senderId: m.uid,
+              level: typeof m.level === 'number' ? m.level : undefined,
+            }))
+            setMessages((prev) => {
+              const seen = new Set(prev.map((p) => p.id))
+              return [...seeded.filter((s) => !seen.has(s.id)), ...prev].slice(-CHAT_MAX)
+            })
+          }
+        }
+      } catch {
+        /* history is best effort */
+      }
 
       // 3. Connect to the LiveKit room.
       const room = new Room({ adaptiveStream: true, dynacast: true })
@@ -1432,8 +1497,7 @@ export default function StreamRoomPage() {
   }, [])
   const sendChat = useCallback(async () => {
     const body = draft.trim()
-    const room = roomRef.current
-    if (!body || !room || room.state !== 'connected') return
+    if (!body) return
     // Fence, first pass on the client: stream chat is public to every
     // viewer, so contact details are blocked here (private contact goes
     // to paid connections only).
@@ -1442,39 +1506,43 @@ export default function StreamRoomPage() {
       showChatError(`${leakWarning(scan.leaks)} Contact details are not allowed in live chat.`)
       return
     }
-    // Gate check, then publish: chat is client-to-client data packets,
-    // so the server cannot intercept a send. The app must pass
-    // POST /api/live/chat/check first; the gate applies the same leak
-    // scan server-side plus blocked words, mute state, and slow mode,
-    // and records the send in live_chat_log.
-    const messageId = uid()
+    // Server-authoritative send: POST /api/live/chat/send validates
+    // (leak scan, blocked words, mute, chat mode, slow mode, rate
+    // cap), records the message, and broadcasts it to the room
+    // itself. The response carries the packet the room received,
+    // so the sender renders exactly what everyone else sees. The
+    // room also echoes the packet back to the sender, and
+    // pushMessage dedupes by id, so it still lands exactly once.
     try {
-      const gate = await fetch('/api/live/chat/check', {
+      const res = await fetch('/api/live/chat/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: id, body: body.slice(0, 200), messageId }),
+        body: JSON.stringify({ sessionId: id, body: body.slice(0, 200) }),
       })
-      if (!gate.ok) {
-        const j = await gate.json().catch(() => ({}))
+      const j = (await res.json().catch(() => ({}))) as {
+        error?: string
+        message?: { id: string; uid: string; name: string; body: string; level?: number }
+      }
+      if (!res.ok) {
         showChatError(j.error || 'Message could not be sent')
         return
       }
-    } catch {
-      showChatError('Message could not be verified. Check your connection and try again.')
-      return
-    }
-    setChatBlocked('')
-    const payload = new TextEncoder().encode(
-      JSON.stringify({ topic: CHAT_TOPIC, id: messageId, name: myName, body: body.slice(0, 200) })
-    )
-    try {
-      await room.localParticipant.publishData(payload, { reliable: true })
-      pushMessage({ id: messageId, name: myName, body: body.slice(0, 200), mine: true, senderId: myId ?? undefined })
+      setChatBlocked('')
+      if (j.message) {
+        pushMessage({
+          id: j.message.id,
+          name: j.message.name,
+          body: j.message.body,
+          mine: true,
+          senderId: j.message.uid,
+          level: typeof j.message.level === 'number' ? j.message.level : undefined,
+        })
+      }
       setDraft('')
     } catch {
-      /* offline or kicked; ignore */
+      showChatError('Message could not be sent. Check your connection and try again.')
     }
-  }, [draft, myName, myId, id, pushMessage, showChatError])
+  }, [draft, id, pushMessage, showChatError])
 
   /* ------------------------- live depth actions -------------------------- */
 
@@ -1581,37 +1649,39 @@ export default function StreamRoomPage() {
     }
   }, [])
 
-  // End: the same flow the studio used to run. The session row
-  // flips to ended (with one retry: an unchecked update used to
-  // leave ended streams showing LIVE), then the room drops and
-  // the tracks stop, and she lands on the ended summary. Full
-  // server-side room teardown arrives in the next wave.
+  // End: POST /api/live/end flips the session row, sends the room
+  // an ended packet, and deletes the LiveKit room (viewers land on
+  // the ended screen from the ROOM_DELETED disconnect). One retry,
+  // as before: an unchecked end used to leave ended streams
+  // showing LIVE. Then the local room drops, the tracks stop, and
+  // she lands on the ended summary.
   const hostEndStream = useCallback(async () => {
     if (endingStream) return
     setEndingStream(true)
     leavingRef.current = true
     reconnectLoopRef.current?.stop()
+    const endOnServer = async () => {
+      const res = await fetch('/api/live/end', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: id }),
+      })
+      if (!res.ok) throw new Error('end failed')
+    }
     try {
-      const { error } = await supabase
-        .from('live_sessions')
-        .update({ status: 'ended', ended_at: new Date().toISOString() })
-        .eq('id', id)
-      if (error) {
-        await new Promise((r) => setTimeout(r, 1000))
-        await supabase
-          .from('live_sessions')
-          .update({ status: 'ended', ended_at: new Date().toISOString() })
-          .eq('id', id)
-      }
+      await endOnServer()
     } catch {
-      /* retried above; leaving the room must never trap the host */
+      await new Promise((r) => setTimeout(r, 1000))
+      await endOnServer().catch(() => {
+        /* retried above; leaving the room must never trap the host */
+      })
     }
     roomRef.current?.disconnect()
     roomRef.current = null
     hostCamRef.current?.stop()
     hostMicRef.current?.stop()
     router.push(`/models/live/ended?id=${id}`)
-  }, [endingStream, id, router, supabase])
+  }, [endingStream, id, router])
 
   const fetchPk = useCallback(async () => {
     try {
@@ -1852,35 +1922,36 @@ export default function StreamRoomPage() {
     [sendGiftTracked, balance, openGiftPanel]
   )
 
-  // System chat line published on the sender's client only (combo
-  // summaries): passes the same server gate as a typed message,
-  // then rides the chat topic like one.
+  // System chat line published on the sender's behalf only (combo
+  // summaries): goes through the same server send path as a typed
+  // message, so it is gated, recorded, and broadcast like one.
   const postChatLine = useCallback(
     async (body: string) => {
-      const room = roomRef.current
-      if (!room || room.state !== 'connected') return
-      const messageId = uid()
       try {
-        const gate = await fetch('/api/live/chat/check', {
+        const res = await fetch('/api/live/chat/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: id, body: body.slice(0, 200), messageId }),
+          body: JSON.stringify({ sessionId: id, body: body.slice(0, 200) }),
         })
-        if (!gate.ok) return
-      } catch {
-        return
-      }
-      const payload = new TextEncoder().encode(
-        JSON.stringify({ topic: CHAT_TOPIC, id: messageId, name: myName, body: body.slice(0, 200) })
-      )
-      try {
-        await room.localParticipant.publishData(payload, { reliable: true })
-        pushMessage({ id: messageId, name: myName, body: body.slice(0, 200), mine: true, senderId: myId ?? undefined })
+        if (!res.ok) return
+        const j = (await res.json().catch(() => ({}))) as {
+          message?: { id: string; uid: string; name: string; body: string; level?: number }
+        }
+        if (j.message) {
+          pushMessage({
+            id: j.message.id,
+            name: j.message.name,
+            body: j.message.body,
+            mine: true,
+            senderId: j.message.uid,
+            level: typeof j.message.level === 'number' ? j.message.level : undefined,
+          })
+        }
       } catch {
         /* offline; the summary is a witness line, not critical */
       }
     },
-    [id, myName, myId, pushMessage]
+    [id, pushMessage]
   )
 
   const handleComboSummary = useCallback(
