@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyLiveStarted } from '@/lib/live/fanout';
+import { startReplayEgress } from '@/lib/live/egress';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest) {
 
     const { data: session } = await service
       .from('live_sessions')
-      .select('id, provider_id, status, title, price_ngn, ticket_coins, access_mode')
+      .select('id, provider_id, status, title, price_ngn, ticket_coins, access_mode, livekit_room, replay_mode, replay_coins')
       .eq('id', sessionId)
       .single();
     if (!session) {
@@ -90,6 +91,17 @@ export async function POST(req: NextRequest) {
     // wording an instant start announces, Remind me rows closed
     // out inside it.
     const { notified } = await notifyLiveStarted(service, session);
+
+    // Replay recording (wave 3): best effort, wrapped apart so
+    // an egress failure never fails a flip that already worked.
+    // The session row carries the replay standing seeded at
+    // schedule time; replay off or missing storage keys log one
+    // line inside startReplayEgress and change nothing.
+    try {
+      await startReplayEgress(service, session);
+    } catch (egressError) {
+      console.error('[live/go-live] replay egress failed', egressError);
+    }
 
     return NextResponse.json({ ok: true, notified });
   } catch (e) {

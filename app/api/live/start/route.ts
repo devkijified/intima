@@ -4,7 +4,12 @@ import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
 import { readTicketBounds, cleanTeaserUrl } from '@/lib/live/access';
 import { notifyLiveStarted } from '@/lib/live/fanout';
-import { readGuestPolicyDefault } from '@/lib/live/hostSettings';
+import {
+  parseReplayMode,
+  readGuestPolicyDefault,
+  readReplayDefault,
+} from '@/lib/live/hostSettings';
+import { startReplayEgress } from '@/lib/live/egress';
 import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -18,7 +23,8 @@ import { LIVE_COPY } from '@/lib/live/copy';
  * ticketed are never gated by that bar.
  *
  * Body: { title?, accessMode?: 'public' | 'paid' | 'fans' |
- * 'ticket', priceNgn?, ticketCoins?, fansFree?, teaserUrl? }.
+ * 'ticket', priceNgn?, ticketCoins?, fansFree?, teaserUrl?,
+ * replayMode?, replayCoins? }.
  * 'ticket' is a Ticketed Room: the price is in coins, stored on
  * ticket_coins with access_mode 'paid' (the database constraint
  * predates coin tickets) and price_ngn 0. The legacy 'paid' body,
@@ -58,7 +64,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { title, accessMode, priceNgn, ticketCoins, fansFree, teaserUrl } = await req.json();
+    const { title, accessMode, priceNgn, ticketCoins, fansFree, teaserUrl, replayMode, replayCoins } = await req.json();
     const cleanTitle =
       typeof title === 'string' && title.trim()
         ? title.trim().slice(0, 80)
@@ -145,6 +151,16 @@ export async function POST(req: NextRequest) {
     // seeds the new room; the room can still change it for this
     // one live.
     const guestPolicy = await readGuestPolicyDefault(service, user.id);
+    // Her standing replay default seeds the session the same
+    // way; an explicit replay choice in this body wins over it.
+    const replayStanding = await readReplayDefault(service, user.id);
+    const explicitReplayMode = parseReplayMode(replayMode);
+    const sessionReplayMode = explicitReplayMode ?? replayStanding.replayMode;
+    const explicitReplayCoins =
+      typeof replayCoins === 'number' && Number.isFinite(replayCoins)
+        ? Math.max(0, Math.round(replayCoins))
+        : null;
+    const sessionReplayCoins = explicitReplayCoins ?? replayStanding.replayCoins;
     const { data: session, error } = await service
       .from('live_sessions')
       .insert({
@@ -162,6 +178,8 @@ export async function POST(req: NextRequest) {
         livekit_room: roomName,
         access_mode: dbMode,
         guest_policy: guestPolicy,
+        replay_mode: sessionReplayMode,
+        replay_coins: sessionReplayCoins,
         started_at: new Date().toISOString(),
       })
       .select('id')
@@ -183,6 +201,21 @@ export async function POST(req: NextRequest) {
       });
     } catch (fanoutError) {
       console.error('[live/start] fanout failed', fanoutError);
+    }
+
+    // Replay recording (wave 3): best effort like the fanout.
+    // With replay off or no storage keys this logs one line and
+    // returns; it never fails a start that already worked.
+    try {
+      await startReplayEgress(service, {
+        id: session.id,
+        provider_id: user.id,
+        livekit_room: roomName,
+        replay_mode: sessionReplayMode,
+        replay_coins: sessionReplayCoins,
+      });
+    } catch (egressError) {
+      console.error('[live/start] replay egress failed', egressError);
     }
 
     return NextResponse.json({

@@ -4,8 +4,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  * A Companion's standing live settings (live_host_settings,
  * migration 103): the record that belongs to her rather than to
  * one session. It holds her saved goal presets, the guest policy
- * her next lives start with, and her replay default (recorded
- * ahead of replays opening; nothing reads it for playback yet).
+ * her next lives start with, and her replay default, which the
+ * start and schedule routes seed onto each new session (wave 3:
+ * the session's replay fields are what egress and playback read).
  *
  * This module is the one shape for the record: the host-settings
  * route validates saves through these parsers, the Live Center
@@ -151,5 +152,33 @@ export async function readGuestPolicyDefault(
     )
   } catch {
     return 'off'
+  }
+}
+
+/**
+ * The replay standing a host's next live starts with: her saved
+ * mode and price from the Live Center. Read by the start and
+ * schedule routes on the service client when they create the
+ * session row; an explicit replay choice in the start body wins
+ * over this default. Anything missing or unreadable falls back
+ * to off, so a broken settings read never starts a recording
+ * nobody asked for.
+ */
+export async function readReplayDefault(
+  service: SupabaseClient,
+  hostId: string
+): Promise<{ replayMode: ReplayMode; replayCoins: number }> {
+  try {
+    const { data } = await service
+      .from('live_host_settings')
+      .select('replay_mode, replay_coins')
+      .eq('host_id', hostId)
+      .maybeSingle()
+    const shaped = shapeHostSettings(
+      data as { replay_mode?: unknown; replay_coins?: unknown } | null
+    )
+    return { replayMode: shaped.replayMode, replayCoins: shaped.replayCoins }
+  } catch {
+    return { replayMode: 'off', replayCoins: 0 }
   }
 }

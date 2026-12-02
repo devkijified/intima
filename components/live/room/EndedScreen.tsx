@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Bell, Calendar, Eye, Lock } from '@/lib/icons'
+import { Bell, Calendar, Eye, Lock, Play } from '@/lib/icons'
 import { createClient } from '@/lib/supabase/client'
 import { formatCompactCount } from '@/lib/utils/helpers'
 import { pronounsForGender } from '@/lib/live/hostAway'
@@ -91,6 +91,7 @@ export function EndedScreen({
   )
   const [loaded, setLoaded] = useState(false)
   const [nextRooms, setNextRooms] = useState<FeedRoom[]>([])
+  const [replayId, setReplayId] = useState<string | null>(null)
   const [scheduled, setScheduled] = useState<NextScheduled | null>(null)
   const [reminding, setReminding] = useState(false)
   const [remindBusy, setRemindBusy] = useState(false)
@@ -169,6 +170,30 @@ export function EndedScreen({
       live = false
     }
   }, [redirect, session?.endedReason, sessionId])
+
+  // A ready replay of this very live (wave 3): best effort,
+  // the button simply never appears while the recording is
+  // still finishing or when this live kept no replay.
+  useEffect(() => {
+    let live = true
+    ;(async () => {
+      try {
+        const res = await fetch(
+          `/api/live/replay?sessionId=${encodeURIComponent(sessionId)}`
+        )
+        if (!res.ok) return
+        const j = (await res.json()) as {
+          replay?: { id: string; status: string }
+        }
+        if (live && j.replay?.status === 'ready') setReplayId(j.replay.id)
+      } catch {
+        /* the screen stands without the replay button */
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [sessionId])
 
   // The next rooms worth offering, from the same ranked feed
   // the pager swipes through.
@@ -312,6 +337,15 @@ export function EndedScreen({
             <span className="mt-3 rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold text-white/75">
               {duration}
             </span>
+          )}
+          {replayId && (
+            <Link
+              href={`/live/replay/${replayId}`}
+              className="mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-gold px-6 py-3 text-sm font-bold text-charcoal active:scale-[0.98]"
+            >
+              <Play className="h-4 w-4" aria-hidden />
+              Watch the replay
+            </Link>
           )}
         </div>
 

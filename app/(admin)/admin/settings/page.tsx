@@ -7,7 +7,7 @@ import { clearSettingsCache } from '@/lib/settings/platformSettings'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { ShieldAlert, ShieldCheck, Wallet, Save, Loader2 } from '@/lib/icons'
+import { ShieldAlert, ShieldCheck, Wallet, Save, Loader2, Video } from '@/lib/icons'
 import { HelpTip } from '@/components/ui/Tooltip'
 
 /** Plain-language warnings for the keys where a wrong value breaks
@@ -69,6 +69,15 @@ interface PaystackModeState {
   liveConfigured: boolean
 }
 
+interface ReplayKeysState {
+  configured: boolean
+}
+
+/** Secret rows live in platform_settings but are never listed
+ * with the ordinary tunables: the generic list below renders
+ * values, and these two are write-only through their own card. */
+const SECRET_SETTING_KEYS = ['replay_s3_access_key_id', 'replay_s3_secret_access_key']
+
 export default function AdminSettingsPage() {
   const [authorized, setAuthorized] = useState<boolean | null>(null)
   const [settings, setSettings] = useState<SettingRow[]>([])
@@ -79,6 +88,10 @@ export default function AdminSettingsPage() {
   const [diditSaving, setDiditSaving] = useState(false)
   const [paystack, setPaystack] = useState<PaystackModeState | null>(null)
   const [paystackSaving, setPaystackSaving] = useState(false)
+  const [replayKeys, setReplayKeys] = useState<ReplayKeysState | null>(null)
+  const [replaySaving, setReplaySaving] = useState(false)
+  const [replayAccessKey, setReplayAccessKey] = useState('')
+  const [replaySecretKey, setReplaySecretKey] = useState('')
   const supabase = createClient()
 
   useEffect(() => {
@@ -91,9 +104,12 @@ export default function AdminSettingsPage() {
         .select('key, value, description, updated_at')
         .order('key')
       if (data) {
-        setSettings(data as SettingRow[])
+        const visible = (data as SettingRow[]).filter(
+          (row) => !SECRET_SETTING_KEYS.includes(row.key)
+        )
+        setSettings(visible)
         const initial: Record<string, string> = {}
-        for (const row of data as SettingRow[]) {
+        for (const row of visible) {
           initial[row.key] =
             row.value === null ? '' : String(row.value as string | number | boolean)
         }
@@ -117,9 +133,52 @@ export default function AdminSettingsPage() {
       } catch {
         // The switch card simply stays hidden if the read fails.
       }
+      try {
+        const res = await fetch('/api/admin/replay-keys')
+        const keyData = (await res.json().catch(() => null)) as ReplayKeysState | null
+        if (res.ok && keyData && typeof keyData.configured === 'boolean') {
+          setReplayKeys(keyData)
+        }
+      } catch {
+        // The keys card simply stays hidden if the read fails.
+      }
     }
     init()
   }, [supabase])
+
+  async function saveReplayKeys() {
+    if (replaySaving) return
+    if (!replayAccessKey.trim() || !replaySecretKey.trim()) {
+      setNotice('Paste both replay storage keys before saving.')
+      return
+    }
+    setReplaySaving(true)
+    setNotice('')
+    try {
+      const res = await fetch('/api/admin/replay-keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accessKeyId: replayAccessKey.trim(),
+          secretAccessKey: replaySecretKey.trim(),
+        }),
+      })
+      const data = (await res.json().catch(() => null)) as { error?: string } | null
+      if (!res.ok) throw new Error(data?.error || 'save failed')
+      setReplayKeys({ configured: true })
+      setReplayAccessKey('')
+      setReplaySecretKey('')
+      setNotice('Replay storage keys saved. Replays record from the next live that has replay on.')
+    } catch (e) {
+      setNotice(
+        e instanceof Error && e.message !== 'save failed'
+          ? e.message
+          : 'The replay storage keys did not save. Please try again.'
+      )
+    } finally {
+      setReplaySaving(false)
+    }
+  }
 
   async function switchPaystackMode(mode: 'test' | 'live') {
     if (!paystack || paystack.mode === mode || paystackSaving) return
@@ -401,6 +460,57 @@ export default function AdminSettingsPage() {
                 ? ' The test key is not set, so card payments are off.'
                 : ''}
             </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {replayKeys && (
+        <Card className="mb-4">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-1 text-base">
+              <Video className="w-5 h-5 mr-1 text-primary" />
+              Replay storage
+              <HelpTip
+                text="LiveKit records replays into Supabase Storage through its S3 connection. The keys are write-only here: once saved they are never shown again, and replay recording starts on the next live that has replay on. Leaving this unset simply means no replays record."
+                label="About the replay storage keys"
+              />
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-gray-600">
+              Create the keys in Supabase, Storage, S3 Connection, New access
+              key, then paste them here. Keys:{' '}
+              <span className="font-semibold text-gray-800">
+                {replayKeys.configured ? 'Configured' : 'Not set'}
+              </span>
+              .
+            </p>
+            <div className="mt-3 flex flex-col gap-2">
+              <Input
+                type="password"
+                value={replayAccessKey}
+                onChange={(e) => setReplayAccessKey(e.target.value)}
+                placeholder="Access key ID"
+                autoComplete="off"
+              />
+              <Input
+                type="password"
+                value={replaySecretKey}
+                onChange={(e) => setReplaySecretKey(e.target.value)}
+                placeholder="Secret access key"
+                autoComplete="off"
+              />
+              <div>
+                <Button onClick={saveReplayKeys} disabled={replaySaving}>
+                  {replaySaving ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4 mr-1" />
+                  )}
+                  Save keys
+                </Button>
+              </div>
+            </div>
           </CardContent>
         </Card>
       )}

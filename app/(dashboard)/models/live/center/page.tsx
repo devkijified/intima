@@ -578,7 +578,7 @@ export default function LiveCenterPage() {
             {/* Replay default: recorded now, replays open in wave 3. */}
             <Card icon={<Play className="h-5 w-5 text-primary" aria-hidden />} title="Replays">
               <p className="mt-1 text-sm text-white/55">
-                Replays are coming. Your choice is saved for when they open.
+                Your lives are recorded as replays when this is on. Viewers find them on your profile, under the same access as the room.
               </p>
               <div className="mt-3 space-y-2">
                 {REPLAY_OPTIONS.map((o) => (

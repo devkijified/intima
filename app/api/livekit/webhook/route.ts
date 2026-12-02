@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { WebhookReceiver } from 'livekit-server-sdk';
 import { serviceDb } from '@/lib/supabase/service';
 import { awardFanPoints } from '@/lib/live/access';
+import { finalizeReplay, type ReplayRow } from '@/lib/live/egress';
 
 type ServiceClient = ReturnType<typeof serviceDb>;
 
@@ -90,6 +91,30 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    // Replay finalization (wave 3): an egress_ended event names
+    // its egress, not a participant, so it is settled here
+    // before the room flow. This is a bonus path only: the
+    // replay route also finalizes lazily, so nothing depends on
+    // this event arriving.
+    if (event.event === 'egress_ended' && event.egressInfo?.egressId) {
+      const service = serviceDb();
+      const { data: replay } = await service
+        .from('live_replays')
+        .select(
+          'id, session_id, host_id, egress_id, storage_path, status, duration_seconds, mode, coins, created_at, ready_at'
+        )
+        .eq('egress_id', event.egressInfo.egressId)
+        .maybeSingle();
+      if (replay) {
+        await finalizeReplay(
+          service,
+          replay as unknown as ReplayRow,
+          event.egressInfo
+        );
+      }
+      return NextResponse.json({ ok: true });
+    }
+
     const roomName = event.room?.name ?? '';
     const identity = event.participant?.identity ?? '';
     if (!roomName) return NextResponse.json({ ok: true });
@@ -205,7 +230,7 @@ export async function POST(req: NextRequest) {
         .update({ viewer_count: 0 })
         .eq('id', session.id);
     }
-    // egress_ended and every other event: acknowledged, no writes.
+    // Every other event: acknowledged, no writes.
 
     return NextResponse.json({ ok: true });
   } catch (e) {

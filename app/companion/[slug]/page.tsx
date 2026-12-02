@@ -19,6 +19,7 @@ import { cleanSpec, type SpecValues } from '@/lib/spec'
 import { formatRecency } from '@/lib/utils/recency'
 import { LiveRecency } from '@/components/presence/LiveRecency'
 import { ProfileNextLive } from '@/components/live/ProfileNextLive'
+import { ProfileReplays } from '@/components/live/ProfileReplays'
 import { formatCompactCount } from '@/lib/utils/helpers'
 import { getConnectionFeeNgn } from '@/lib/settings/platformSettings'
 import { useCall } from '@/components/calls/CallProvider'
@@ -922,6 +923,9 @@ export default function ModelDetailPage() {
 
         {/* Next scheduled live: countdown, Remind me, calendar */}
         <ProfileNextLive providerId={provider.id} hostName={provider.displayName} />
+
+        {/* Replays: her ready recorded lives, newest first */}
+        <ProfileReplays providerId={provider.id} />
 
         {/* Trust: how she shows up once a connection starts */}
         {showTrust && (

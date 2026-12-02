@@ -3,7 +3,11 @@ import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
 import { readTicketBounds, cleanTeaserUrl } from '@/lib/live/access';
-import { readGuestPolicyDefault } from '@/lib/live/hostSettings';
+import {
+  parseReplayMode,
+  readGuestPolicyDefault,
+  readReplayDefault,
+} from '@/lib/live/hostSettings';
 import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -11,7 +15,7 @@ import { LIVE_COPY } from '@/lib/live/copy';
  * POST /api/live/schedule
  * A provider creates a scheduled stream. Body: { title, scheduledFor,
  * priceNgn?, isPublic?, accessMode?, ticketCoins?, fansFree?,
- * teaserUrl? }. The session is inserted with status 'scheduled' and
+ * teaserUrl?, replayMode?, replayCoins? }. The session is inserted with status 'scheduled' and
  * a pre-generated LiveKit room name matching the token route
  * convention, intima-live-<session id>. Going live later flips the
  * status through POST /api/live/go-live.
@@ -42,7 +46,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Only companions can schedule streams' }, { status: 403 });
     }
 
-    const { title, scheduledFor, priceNgn, isPublic, accessMode, ticketCoins, fansFree, teaserUrl } = await req.json();
+    const { title, scheduledFor, priceNgn, isPublic, accessMode, ticketCoins, fansFree, teaserUrl, replayMode, replayCoins } = await req.json();
     const cleanTitle =
       typeof title === 'string' && title.trim()
         ? title.trim().slice(0, 80)
@@ -120,12 +124,25 @@ export async function POST(req: NextRequest) {
     // Her standing guest default (Live Center, migration 103)
     // seeds the scheduled room, same as an instant start.
     const guestPolicy = await readGuestPolicyDefault(service, user.id);
+    // Her standing replay default seeds the session the same
+    // way; an explicit replay choice in this body wins over it.
+    // Recording itself opens later, at the go-live flip.
+    const replayStanding = await readReplayDefault(service, user.id);
+    const explicitReplayMode = parseReplayMode(replayMode);
+    const sessionReplayMode = explicitReplayMode ?? replayStanding.replayMode;
+    const explicitReplayCoins =
+      typeof replayCoins === 'number' && Number.isFinite(replayCoins)
+        ? Math.max(0, Math.round(replayCoins))
+        : null;
+    const sessionReplayCoins = explicitReplayCoins ?? replayStanding.replayCoins;
     const { data: session, error } = await service
       .from('live_sessions')
       .insert({
         provider_id: user.id,
         title: cleanTitle,
         guest_policy: guestPolicy,
+        replay_mode: sessionReplayMode,
+        replay_coins: sessionReplayCoins,
         // With an explicit mode the mode decides listing: paid and
         // ticketed hide until entry is granted, public and fans
         // list openly (entry is gated by the token route). Without
