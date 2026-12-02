@@ -86,6 +86,40 @@ export async function readGuestLimits(
   return { audioMax, videoMax };
 }
 
+export const PRIVATE_SHOW_MIN_RATE_DEFAULT = 10;
+export const PRIVATE_SHOW_MAX_RATE_DEFAULT = 5000;
+
+/**
+ * Private show rate bounds in coins per minute, from
+ * platform_settings (private_show_min_rate, private_show_max_rate)
+ * with the code defaults above. The private-show route holds a
+ * Companion's rate card inside these, and the studio card reads
+ * the same numbers through the client settings helper.
+ */
+export async function readPrivateShowBounds(
+  service: ServiceClient
+): Promise<{ minRate: number; maxRate: number }> {
+  let minRate = PRIVATE_SHOW_MIN_RATE_DEFAULT;
+  let maxRate = PRIVATE_SHOW_MAX_RATE_DEFAULT;
+  try {
+    const { data } = await service
+      .from('platform_settings')
+      .select('key, value')
+      .in('key', ['private_show_min_rate', 'private_show_max_rate']);
+    for (const row of data ?? []) {
+      const n = Number((row as { value: unknown }).value);
+      if (!Number.isFinite(n)) continue;
+      if ((row as { key: string }).key === 'private_show_min_rate')
+        minRate = Math.max(1, Math.floor(n));
+      if ((row as { key: string }).key === 'private_show_max_rate')
+        maxRate = Math.max(minRate, Math.floor(n));
+    }
+  } catch (e) {
+    console.error('[live/access] private show bounds read failed, using defaults', e);
+  }
+  return { minRate, maxRate };
+}
+
 /** The only durations a Live Match runs for, in minutes. */
 export const MATCH_DURATIONS_MINUTES = [3, 5, 10] as const;
 export const MATCH_DEFAULT_MINUTES = 5;

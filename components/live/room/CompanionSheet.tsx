@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { X } from '@/lib/icons'
+import { Video, X } from '@/lib/icons'
 import { createClient } from '@/lib/supabase/client'
+import { CoinPrice } from '@/components/live/CoinPrice'
 import { formatCompactCount } from '@/lib/utils/helpers'
 
 /**
@@ -26,6 +27,10 @@ interface CompanionSheetProps {
    * missions) instead of the join screen. */
   isMember?: boolean
   onOpenFanClub?: () => void
+  /** Her private show rate in coins per minute, when private
+   * shows are on: renders the door into the offer sheet. */
+  privateShowRate?: number | null
+  onPrivateShow?: () => void
 }
 
 export function CompanionSheet({
@@ -39,6 +44,8 @@ export function CompanionSheet({
   onClose,
   isMember,
   onOpenFanClub,
+  privateShowRate,
+  onPrivateShow,
 }: CompanionSheetProps) {
   const supabase = createClient()
   const [bio, setBio] = useState<string | null>(null)
@@ -124,6 +131,18 @@ export function CompanionSheet({
               </Link>
             ))}
         </div>
+        {!isSelf && privateShowRate != null && onPrivateShow && (
+          <button
+            onClick={onPrivateShow}
+            className="mt-2 flex min-h-[44px] w-full flex-wrap items-center justify-center gap-x-2 rounded-full bg-white/10 py-2.5 text-sm font-bold text-white active:scale-[0.98]"
+          >
+            <span className="flex items-center gap-1.5">
+              <Video className="h-4 w-4 text-champagne" /> Private show
+            </span>
+            <CoinPrice coins={privateShowRate} className="text-sm font-bold text-white" />
+            <span className="text-white/60">per minute</span>
+          </button>
+        )}
       </div>
     </div>
   )

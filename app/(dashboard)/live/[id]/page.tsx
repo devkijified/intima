@@ -18,6 +18,7 @@ import { EndedScreen } from '@/components/live/room/EndedScreen'
 import { TicketGate } from '@/components/live/room/TicketGate'
 import { AgeConfirmSheet } from '@/components/live/room/AgeConfirmSheet'
 import { ConsentSheet } from '@/components/live/room/ConsentSheet'
+import { PrivateShowSheet } from '@/components/live/room/PrivateShowSheet'
 import { LivePager } from '@/components/live/feed/LivePager'
 import { setPagerLocked } from '@/lib/live/pagerBus'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
@@ -144,7 +145,27 @@ interface Stream {
   pinned_text: string | null
   slow_mode_seconds: number
   blocked_words: string[]
-  provider: { display_name: string; avatar_url: string | null; gender: string | null } | null
+  provider: {
+    display_name: string
+    avatar_url: string | null
+    gender: string | null
+    private_shows_enabled?: boolean | null
+    private_show_rate_coins?: number | null
+  } | null
+}
+
+/** One answerable private show request, from GET
+ * /api/private-show?view=incoming, with the moment this client
+ * received it so the answer window can count down locally. */
+interface IncomingPrivateShow {
+  id: string
+  clientId: string
+  clientName: string
+  clientAvatar: string | null
+  rateCoins: number
+  createdAt: string
+  secondsLeft: number
+  receivedAt: number
 }
 
 type GiftItem = GiftCatalogItem
@@ -409,6 +430,15 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   // and an unconsented member gets the sheet over the room
   // until she acknowledges the house rules. Once per account.
   const [consentPending, setConsentPending] = useState(false)
+  // Private shows (Phase 4 wave 2): the viewer's offer sheet,
+  // and, for the host, the newest answerable request, polled
+  // from /api/private-show while she presents with private
+  // shows enabled. Accepting routes her to the show room; her
+  // public live stays open behind her.
+  const [psSheetOpen, setPsSheetOpen] = useState(false)
+  const [incomingPs, setIncomingPs] = useState<IncomingPrivateShow | null>(null)
+  const [psBusy, setPsBusy] = useState(false)
+  const [psNow, setPsNow] = useState(() => Date.now())
   // The session's live goal (Phase 2, item 2.2): created and
   // cancelled through /api/live/goal, announced on the 'goal'
   // topic, advanced by the money function and echoed back in
@@ -446,6 +476,102 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   useEffect(() => {
     if (phase === 'live') void reloadGoal()
   }, [phase, reloadGoal])
+
+  // Private show requests for the presenting host: one profile
+  // read decides whether polling runs at all (only with private
+  // shows enabled), then the incoming view is polled every 5
+  // seconds and the newest answerable request surfaces as an
+  // alert sheet. The push notification is the other doorbell;
+  // this poll is what makes the sheet appear while she is live.
+  useEffect(() => {
+    if (phase !== 'live') return
+    if (!myIdRef.current || myIdRef.current !== hostIdRef.current) return
+    let stopped = false
+    let timer: number | null = null
+    ;(async () => {
+      const { data } = await supabase
+        .from('profiles')
+        .select('private_shows_enabled')
+        .eq('id', myIdRef.current)
+        .maybeSingle()
+      if (stopped) return
+      if (!(data as { private_shows_enabled?: boolean } | null)?.private_shows_enabled) return
+      const poll = async () => {
+        try {
+          const res = await fetch('/api/private-show?view=incoming', {
+            credentials: 'include',
+          })
+          if (!res.ok || stopped) return
+          const j = (await res.json()) as {
+            requests?: Omit<IncomingPrivateShow, 'receivedAt'>[]
+          }
+          if (stopped) return
+          const first = (j.requests ?? [])[0]
+          setIncomingPs(first ? { ...first, receivedAt: Date.now() } : null)
+        } catch {
+          /* the next poll retries */
+        }
+      }
+      void poll()
+      timer = window.setInterval(() => void poll(), 5000)
+    })()
+    return () => {
+      stopped = true
+      if (timer) window.clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, id])
+
+  // The answer window counts down locally between polls, and
+  // the alert clears itself when the window runs out (the
+  // server expires the request on the same clock).
+  useEffect(() => {
+    if (!incomingPs) return
+    const t = window.setInterval(() => {
+      setPsNow(Date.now())
+      if (Date.now() - incomingPs.receivedAt >= incomingPs.secondsLeft * 1000) {
+        setIncomingPs(null)
+      }
+    }, 1000)
+    return () => window.clearInterval(t)
+  }, [incomingPs])
+
+  // Answer a private show request. Accepting routes the host
+  // to the show room (her public live stays open; the away
+  // state covers this room while she is in the show). A failed
+  // accept (the viewer's balance moved, the window closed)
+  // simply clears the alert: the viewer's side reads the
+  // outcome from the show state.
+  const respondPrivateShow = useCallback(
+    async (accept: boolean) => {
+      if (!incomingPs || psBusy) return
+      setPsBusy(true)
+      try {
+        const res = await fetch('/api/private-show', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            action: 'respond',
+            showId: incomingPs.id,
+            accept,
+          }),
+        })
+        if (accept && res.ok) {
+          const showId = incomingPs.id
+          setIncomingPs(null)
+          router.push(`/private-show/${showId}`)
+          return
+        }
+        setIncomingPs(null)
+      } catch {
+        setIncomingPs(null)
+      } finally {
+        setPsBusy(false)
+      }
+    },
+    [incomingPs, psBusy, router]
+  )
   const [reportState, setReportState] = useState<'idle' | 'sending' | 'sent'>('idle')
   const [pinSeen, setPinSeen] = useState<string | null>(null)
   const [soundMuted, setSoundMuted] = useState(false)
@@ -1363,6 +1489,8 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     companionOpen ||
     moreOpen ||
     guestSheetOpen ||
+    psSheetOpen ||
+    incomingPs !== null ||
     fanClubOpen ||
     fanPromptOpen ||
     consentPending ||
@@ -1900,7 +2028,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
 
       const { data: prof } = await supabase
         .from('profiles')
-        .select('display_name, avatar_url, gift_menu, gender')
+        .select('display_name, avatar_url, gift_menu, gender, private_shows_enabled, private_show_rate_coins')
         .eq('id', session.provider_id)
         .maybeSingle()
       if (cancelled) return
@@ -3912,6 +4040,21 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const pro = pronounsForGender(stream?.provider?.gender)
   const awaySubj = pro ? pro.subject : hostName
   const isHostMe = !!myId && !!hostId && myId === hostId
+  // Private shows (Phase 4 wave 2): the host's standing offer,
+  // read off her profile with the boot. Null closes the doors
+  // (no More row, no CompanionSheet button, no offer sheet).
+  const hostPrivateShowRate =
+    stream?.provider?.private_shows_enabled &&
+    stream?.provider?.private_show_rate_coins
+      ? stream.provider.private_show_rate_coins
+      : null
+  const psSecondsLeft = incomingPs
+    ? Math.max(
+        0,
+        incomingPs.secondsLeft -
+          Math.floor((psNow - incomingPs.receivedAt) / 1000)
+      )
+    : 0
   const canModerate = isHostMe || isModerator
   const canManageGuests = isHostMe || myModPerms?.guests === true
 
@@ -4511,6 +4654,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                   Fan club
                 </button>
               )}
+              {!isHostMe && hostId && hostPrivateShowRate !== null && (
+                <button
+                  onClick={() => {
+                    setMoreOpen(false)
+                    setPsSheetOpen(true)
+                  }}
+                  className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white"
+                >
+                  <Video className="h-4 w-4 shrink-0 text-champagne" />
+                  Private show
+                </button>
+              )}
               <button
                 onClick={reportLive}
                 disabled={reportState !== 'idle'}
@@ -4688,7 +4843,64 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
             setCompanionOpen(false)
             setFanClubOpen(true)
           }}
+          privateShowRate={hostPrivateShowRate}
+          onPrivateShow={() => {
+            setCompanionOpen(false)
+            setPsSheetOpen(true)
+          }}
         />
+      )}
+
+      {/* Private show offer sheet: the rate, the minimum, the
+          viewer's balance, and the request with its 60 second
+          answer window. */}
+      {psSheetOpen && hostId && hostPrivateShowRate !== null && (
+        <PrivateShowSheet
+          hostId={hostId}
+          hostName={hostName}
+          hostAvatar={stream?.provider?.avatar_url ?? null}
+          sessionId={id}
+          rateCoins={hostPrivateShowRate}
+          subject={pro ? pro.subject : hostName}
+          onClose={() => setPsSheetOpen(false)}
+        />
+      )}
+
+      {/* Private show request alert (host): a viewer asked for
+          a one to one show. Accepting routes her to the show
+          room; this live stays open behind her. */}
+      {incomingPs && (
+        <div className="absolute inset-0 z-40 flex items-end justify-center bg-black/60">
+          <div className="w-full max-w-md rounded-t-3xl border-t border-white/10 bg-live-surface p-5 pb-[max(2rem,env(safe-area-inset-bottom))]">
+            <p className="text-sm font-bold text-white">Private show request</p>
+            <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-sm leading-relaxed text-white/65">
+              <span>{incomingPs.clientName} wants a private show at</span>
+              <CoinPrice coins={incomingPs.rateCoins} className="font-bold text-white" />
+              <span>per minute.</span>
+            </p>
+            <p className="mt-2 text-sm leading-relaxed text-white/55">
+              {psSecondsLeft} seconds to answer. Accepting takes you to the
+              show room. This live stays open, and your viewers will see that
+              you stepped away.
+            </p>
+            <div className="mt-4 space-y-2">
+              <button
+                onClick={() => void respondPrivateShow(true)}
+                disabled={psBusy}
+                className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-primary px-4 py-3 text-sm font-bold text-white disabled:opacity-60"
+              >
+                {psBusy ? 'One moment...' : 'Accept private show'}
+              </button>
+              <button
+                onClick={() => void respondPrivateShow(false)}
+                disabled={psBusy}
+                className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-white/10 px-4 py-3 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                Decline
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Fan club sheet: the viewer's fan standing and today's
