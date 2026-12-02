@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
+import { formatCompactCount } from '@/lib/utils/helpers'
 import { Crown, People, Star } from '@/lib/icons'
+import { CoinPrice } from './CoinPrice'
 
 interface LeaderRow {
   userId: string
@@ -47,7 +48,7 @@ function useGiftLeaders(sessionId: string, topicKey: string) {
 }
 
 function AvatarDisc({ row, size = 'md', ring = false }: { row: LeaderRow; size?: 'sm' | 'md'; ring?: boolean }) {
-  const cls = size === 'sm' ? 'h-5 w-5 text-[9px]' : 'h-8 w-8 text-xs'
+  const cls = size === 'sm' ? 'h-5 w-5 text-[11px]' : 'h-8 w-8 text-sm'
   if (row.avatar) {
     return <img src={row.avatar} alt="" className={`${cls} shrink-0 rounded-full object-cover ${ring ? 'ring-1 ring-gold' : ''}`} draggable={false} />
   }
@@ -67,20 +68,17 @@ export function GiftLeaderboard({ sessionId }: { sessionId: string }) {
         <Star className="h-3 w-3" aria-hidden /> Top gifters
       </p>
       {rows.length === 0 ? (
-        <p className="mt-2 text-xs text-white/40">No gifts yet. The first gift takes the top spot.</p>
+        <p className="mt-2 text-sm text-white/40">No gifts yet. The first gift takes the top spot.</p>
       ) : (
         <div className="mt-2 space-y-2">
           {rows.slice(0, 3).map((r, i) => (
-            <div key={r.userId} className="flex items-center justify-between text-xs text-white">
+            <div key={r.userId} className="flex items-center justify-between text-sm text-white">
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className={`font-bold ${i === 0 ? 'text-gold' : 'text-white/60'}`}>{i + 1}.</span>
                 <span className="truncate">{r.name}</span>
-                <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-bold text-white">Lv{r.level}</span>
+                <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[11px] font-bold text-white">Lv{r.level}</span>
               </span>
-              <span className="shrink-0 font-mono text-white/80">
-                {r.coins.toLocaleString()}
-                <span className="ml-1.5 font-sans text-[10px] font-normal text-white/45">≈ {ngnForCoins(r.coins)}</span>
-              </span>
+              <CoinPrice coins={r.coins} className="shrink-0 font-mono text-white/80" twinClassName="ml-1.5 font-sans text-white/45" />
             </div>
           ))}
         </div>
@@ -111,14 +109,14 @@ export function LeaderboardPill({
       className="flex items-center gap-1.5 rounded-full bg-black/50 py-1.5 pl-2.5 pr-3 text-white backdrop-blur-sm transition-transform active:scale-95"
     >
       <People className="h-4 w-4" aria-hidden />
-      <span className="text-xs font-bold">{formatCompactCount(Math.max(viewerCount, 1))}</span>
+      <span className="text-sm font-bold">{formatCompactCount(Math.max(viewerCount, 1))}</span>
       {leader && (
         <>
           <span className="h-3 w-px bg-white/25" aria-hidden />
           {leader.avatar ? (
             <img src={leader.avatar} alt="" className="h-5 w-5 rounded-full object-cover ring-1 ring-gold" draggable={false} />
           ) : (
-            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-gold text-[9px] font-bold text-charcoal">
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-gold text-[11px] font-bold text-charcoal">
               {leader.name[0]?.toUpperCase() ?? 'S'}
             </span>
           )}
@@ -144,16 +142,17 @@ export function LeaderboardList({ sessionId }: { sessionId: string }) {
             {i === 0 ? (
               <Crown className="h-4 w-4 shrink-0 text-gold" aria-hidden />
             ) : (
-              <span className="w-4 shrink-0 text-center text-xs font-bold text-white/50">{i + 1}</span>
+              <span className="w-4 shrink-0 text-center text-[11px] font-bold text-white/50">{i + 1}</span>
             )}
             <AvatarDisc row={r} ring={i === 0} />
             <span className={`truncate text-sm ${i === 0 ? 'font-bold text-gold' : 'text-white'}`}>{r.name}</span>
-            <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-bold text-white">Lv{r.level}</span>
+            <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[11px] font-bold text-white">Lv{r.level}</span>
           </span>
-          <span className="shrink-0 text-right">
-            <span className={`block font-mono text-sm ${i === 0 ? 'font-bold text-gold' : 'text-white/85'}`}>{r.coins.toLocaleString()}</span>
-            <span className="block text-[10px] text-white/45">≈ {ngnForCoins(r.coins)}</span>
-          </span>
+          <CoinPrice
+            coins={r.coins}
+            className={`flex shrink-0 flex-col items-end font-mono text-sm ${i === 0 ? 'font-bold text-gold' : 'text-white/85'}`}
+            twinClassName="ml-0 font-sans text-white/45"
+          />
         </div>
       ))}
     </div>

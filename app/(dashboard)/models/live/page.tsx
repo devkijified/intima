@@ -483,7 +483,7 @@ export default function GoLivePage() {
                   className="flex min-h-[48px] items-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-bold text-white shadow-lg shadow-primary/30 transition-transform active:scale-[0.98]">
                   <Video className="h-4 w-4" /> Turn on camera
                 </button>
-                <p className="max-w-xs text-xs leading-relaxed text-white/70">
+                <p className="max-w-xs text-sm leading-relaxed text-white/70">
                   Check your picture and sound first. This is only a preview: nothing streams until you tap Go live now.
                 </p>
               </div>
@@ -495,11 +495,11 @@ export default function GoLivePage() {
                 </span>
                 <div className="absolute bottom-3 right-3 flex gap-2">
                   <button type="button" onClick={flipPreview}
-                    className="flex min-h-[44px] items-center rounded-full bg-black/50 px-4 py-2 text-xs font-bold text-white backdrop-blur transition-transform active:scale-[0.98]">
+                    className="flex min-h-[44px] items-center rounded-full bg-black/50 px-4 py-2 text-sm font-bold text-white backdrop-blur transition-transform active:scale-[0.98]">
                     Flip
                   </button>
                   <button type="button" onClick={stopPreview}
-                    className="flex min-h-[44px] items-center rounded-full bg-black/50 px-4 py-2 text-xs font-bold text-white backdrop-blur transition-transform active:scale-[0.98]">
+                    className="flex min-h-[44px] items-center rounded-full bg-black/50 px-4 py-2 text-sm font-bold text-white backdrop-blur transition-transform active:scale-[0.98]">
                     Turn off
                   </button>
                 </div>
@@ -548,7 +548,7 @@ export default function GoLivePage() {
                 </button>
               </div>
               {access === 'fans' && (
-                <p className="mt-2 text-xs text-neutral-400">
+                <p className="mt-2 text-sm text-neutral-400">
                   Only your fan club subscribers can enter. Everyone else sees the show listed with a Fans Only badge and a join prompt.
                 </p>
               )}
@@ -558,7 +558,7 @@ export default function GoLivePage() {
                     <Crown className="h-4 w-4 text-gold" aria-hidden /> Premium is earned, not given
                     <HelpTip text="Premium unlocks fans only streams. Each line below is a trust mark: a verified ID, enough completed connections, strong ratings, fast replies, few cancellations, and a fan club price set. When every line passes, Premium opens on its own." />
                   </p>
-                  <p className="mt-0.5 text-xs text-neutral-500">
+                  <p className="mt-0.5 text-sm text-neutral-500">
                     Fans only shows are a reward for a proven track record. Here is where you stand:
                   </p>
                   <ul className="mt-3 space-y-2.5">
@@ -569,7 +569,7 @@ export default function GoLivePage() {
                           : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />}
                         <span className="flex-1 text-charcoal">
                           {c.label}
-                          <span className="block text-xs text-neutral-400">
+                          <span className="block text-[11px] text-neutral-400">
                             {c.passed ? c.current : `${c.current} · needs ${c.target}`}
                           </span>
                         </span>
@@ -579,7 +579,7 @@ export default function GoLivePage() {
                 </div>
               )}
               {showPremiumChecks && !premium && (
-                <p className="mt-3 text-xs text-neutral-400">Checking your Premium status...</p>
+                <p className="mt-3 text-sm text-neutral-400">Checking your Premium status...</p>
               )}
             </div>
             {access === 'paid' && (
@@ -587,7 +587,7 @@ export default function GoLivePage() {
                 <label className="mb-1 block text-sm font-medium text-charcoal">Join price (₦)</label>
                 <input type="number" min={100} step={100} value={price} onChange={(e) => setPrice(e.target.value)}
                   placeholder="e.g. 2000" className="w-full rounded-2xl border border-neutral-200 px-4 py-3 text-base outline-none focus:border-primary md:text-sm" />
-                <p className="mt-1 text-xs text-neutral-400">Viewers pay once to join. Your fan club subscribers enter free.</p>
+                <p className="mt-1 text-sm text-neutral-400">Viewers pay once to join. Your fan club subscribers enter free.</p>
               </div>
             )}
             {error && (
@@ -606,7 +606,7 @@ export default function GoLivePage() {
                 Schedule for later
                 <HelpTip text="Announce the stream now and it appears under Upcoming on the live page. When the time comes, open this console and go live as usual. Your followers get a notification the moment you start." />
               </label>
-              <p className="mt-0.5 text-xs text-neutral-400">
+              <p className="mt-0.5 text-sm text-neutral-400">
                 Same title, access, and price as above, but announced in Upcoming instead of starting now.
               </p>
               <input type="datetime-local" value={schedWhen} onChange={(e) => setSchedWhen(e.target.value)}
@@ -615,9 +615,9 @@ export default function GoLivePage() {
                 className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-full bg-charcoal py-2.5 text-sm font-bold text-white disabled:opacity-40">
                 {scheduling ? 'Scheduling...' : 'Schedule stream'}
               </button>
-              {schedMsg && <p className="mt-2 text-center text-xs text-neutral-500">{schedMsg}</p>}
+              {schedMsg && <p className="mt-2 text-center text-sm text-neutral-500">{schedMsg}</p>}
             </div>
-            <p className="text-center text-xs text-neutral-400">
+            <p className="text-center text-sm text-neutral-400">
               {previewOn
                 ? 'Your camera is already on from the preview, so you land in the live room ready to present.'
                 : 'You present from the live room, the same screen your viewers watch. Turn on the preview above to check your picture first, or go live and turn the camera on there.'}

@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/client'
 import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
 import { Gift } from '@/lib/icons'
 import GiftObjectIcon from './GiftObjectIcon'
+import { CoinPrice } from './CoinPrice'
 import { HelpTip } from '@/components/ui/Tooltip'
 
 interface MenuGift {
@@ -110,7 +111,7 @@ export function GiftMenuEditor() {
                 <span className="flex w-8 shrink-0 justify-center"><GiftObjectIcon giftId={g.id} size={28} /></span>
                 <span className="hidden w-28 shrink-0 sm:block">
                   <span className="block truncate text-sm font-medium text-charcoal">{g.name}</span>
-                  <span className="block text-xs text-neutral-400">{g.coin_cost.toLocaleString()} coins</span>
+                  <CoinPrice coins={g.coin_cost} className="block text-sm text-neutral-500" twinClassName="ml-1 text-neutral-400" />
                 </span>
                 <input
                   value={drafts[g.id] ?? ''}

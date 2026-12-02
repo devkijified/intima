@@ -128,7 +128,7 @@ interface FloatItem {
   x: number
 }
 
-function SenderDisc({ name, className = 'h-6 w-6 text-[10px]' }: { name: string; className?: string }) {
+function SenderDisc({ name, className = 'h-6 w-6 text-[11px]' }: { name: string; className?: string }) {
   return (
     <span className={`flex shrink-0 items-center justify-center rounded-full bg-primary font-bold text-white ${className}`}>
       {(name || 'S')[0]?.toUpperCase()}
@@ -334,8 +334,8 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
           >
             <SenderDisc name={f.evt.senderName} />
             <div className="leading-tight">
-              <p className="max-w-[120px] truncate text-[11px] font-semibold text-white">{f.evt.senderName}</p>
-              <p className="flex items-center gap-1 text-[11px] text-white/70">
+              <p className="max-w-[120px] truncate text-sm font-semibold text-white">{f.evt.senderName}</p>
+              <p className="flex items-center gap-1 text-sm text-white/70">
                 sent {f.evt.name} <GiftObjectIcon giftId={f.evt.giftId} size={14} />
               </p>
             </div>
@@ -424,7 +424,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
               style={{ animation: 'giftfx-banner-down 0.3s ease-out both, giftfx-fadeout 0.3s ease-in 1.85s forwards' }}
             >
               <SenderDisc name={burst.evt.senderName} />
-              <p className="text-xs font-semibold text-white">
+              <p className="text-sm font-semibold text-white">
                 {burst.evt.senderName} <span className="font-normal text-white/80">sent {burst.evt.name} · {coinsWithNgn(burst.evt.coinCost)}</span>
               </p>
             </div>
@@ -443,7 +443,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
               style={{ animation: 'giftfx-banner-down 0.35s ease-out both, giftfx-fadeout 0.3s ease-in 2.9s forwards' }}
             >
               <SenderDisc name={stage.evt.senderName} className="h-7 w-7 text-[11px]" />
-              <p className="truncate font-display text-[13px] font-semibold text-white">
+              <p className="truncate font-display text-sm font-semibold text-white">
                 {stage.evt.senderName}{' '}
                 <span className="font-normal text-white/75">sent {stage.evt.name} · {coinsWithNgn(stage.evt.coinCost)}</span>
               </p>
@@ -613,7 +613,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
       {nextToast && (
         <div className="absolute inset-x-0 bottom-[27%] flex justify-center px-4">
           <span
-            className="rounded-full bg-gold px-4 py-2 text-xs font-bold text-charcoal shadow-lg"
+            className="rounded-full bg-gold px-4 py-2 text-sm font-bold text-charcoal shadow-lg"
             style={{ animation: 'giftfx-next-in 0.3s ease-out both' }}
           >
             {nextToast}

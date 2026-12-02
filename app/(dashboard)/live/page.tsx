@@ -337,11 +337,11 @@ export default function LiveFeedPage() {
                   <Radio className="h-5 w-5 text-white" aria-hidden />
                 </span>
                 Go live now
-                <span className="ml-auto flex items-center gap-1.5 rounded-full bg-black/25 px-2.5 py-1 text-[10px] font-bold tracking-widest text-white">
+                <span className="ml-auto flex items-center gap-1.5 rounded-full bg-black/25 px-2.5 py-1 text-[11px] font-bold tracking-widest text-white">
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" /> LIVE
                 </span>
               </h3>
-              <p className="relative mt-1.5 max-w-[270px] text-xs leading-relaxed text-white/85">
+              <p className="relative mt-1.5 max-w-[270px] text-sm leading-relaxed text-white/85">
                 Start streaming right away. No schedule needed: set your title, check your camera, and you are live.
               </p>
               <Link
@@ -362,7 +362,7 @@ export default function LiveFeedPage() {
                   {scheduled.length}
                 </span>
               </h2>
-              <p className="mt-1 text-xs leading-5 text-neutral-500">
+              <p className="mt-1 text-sm leading-5 text-neutral-500">
                 Tap Notify me and we will ping you the moment a stream starts.
               </p>
               <div className="mt-3 space-y-2">
@@ -387,7 +387,7 @@ export default function LiveFeedPage() {
                       )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-semibold text-charcoal">{s.title}</p>
-                        <p className="truncate text-xs text-neutral-500">
+                        <p className="truncate text-[11px] text-neutral-500">
                           {s.provider?.display_name ?? 'Companion'}
                           {s.access_mode === 'fans'
                             ? ' · Fans only'
@@ -395,7 +395,7 @@ export default function LiveFeedPage() {
                               ? ` · ₦${s.price_ngn.toLocaleString()} to join`
                               : ' · Free'}
                         </p>
-                        <p className="flex items-center gap-1 text-xs font-medium text-primary">
+                        <p className="flex items-center gap-1 text-[11px] font-medium text-primary">
                           <Clock className="h-3 w-3" /> {formatWhen(s.scheduled_for)}
                         </p>
                       </div>
@@ -403,19 +403,19 @@ export default function LiveFeedPage() {
                         <button
                           onClick={() => goLive(s)}
                           disabled={goingLiveId === s.id}
-                          className="flex min-h-[44px] shrink-0 items-center rounded-full bg-red-600 px-4 py-2 text-xs font-bold text-white shadow-soft transition-all hover:bg-red-700 active:scale-[0.98] disabled:opacity-50"
+                          className="flex min-h-[44px] shrink-0 items-center rounded-full bg-red-600 px-4 py-2 text-sm font-bold text-white shadow-soft transition-all hover:bg-red-700 active:scale-[0.98] disabled:opacity-50"
                         >
                           {goingLiveId === s.id ? 'Starting…' : 'Go live'}
                         </button>
                       ) : s.access_mode === 'fans' && !fanOf.has(s.provider_id) ? (
                         <Link
                           href={`/companion/${s.provider?.username ?? s.provider_id}`}
-                          className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-gold px-3 py-2 text-xs font-bold text-charcoal shadow-gold transition-all active:scale-[0.98]"
+                          className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-gold px-3 py-2 text-sm font-bold text-charcoal shadow-gold transition-all active:scale-[0.98]"
                         >
                           <Crown className="h-3 w-3" /> Join fan club
                         </Link>
                       ) : s.access_mode === 'fans' ? (
-                        <span className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-gold/20 px-3 py-2 text-xs font-bold text-charcoal">
+                        <span className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-gold/20 px-3 py-2 text-sm font-bold text-charcoal">
                           <Crown className="h-3 w-3" aria-hidden /> Fan
                         </span>
                       ) : null}
@@ -432,7 +432,7 @@ export default function LiveFeedPage() {
                           <button
                             onClick={() => toggleInterest(s)}
                             aria-pressed={interests[s.id]?.mine ?? false}
-                            className={`flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-xs font-bold transition-colors ${
+                            className={`flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-sm font-bold transition-colors ${
                               interests[s.id]?.mine
                                 ? 'bg-primary text-white'
                                 : 'border border-primary/30 bg-primary/5 text-primary'
@@ -459,7 +459,7 @@ export default function LiveFeedPage() {
           {isModel && (
             <section className="card-luxe mt-4 p-5">
               <h3 className="font-display text-base font-semibold tracking-tight text-charcoal">Or schedule for later</h3>
-              <p className="mt-0.5 text-xs text-neutral-500">
+              <p className="mt-0.5 text-sm text-neutral-500">
                 Announce it now, go live when the time comes. Your scheduled streams are the ones
                 above with a Go live button.
               </p>
@@ -470,7 +470,7 @@ export default function LiveFeedPage() {
                 maxLength={80}
                 className="mt-3 w-full rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5 text-base outline-none transition-shadow focus:border-primary focus:ring-2 focus:ring-primary/15 md:text-sm"
               />
-              <label className="mt-3 block text-xs font-medium text-neutral-500">
+              <label className="mt-3 block text-[11px] font-medium text-neutral-500">
                 Date and time
                 <input
                   type="datetime-local"
@@ -486,7 +486,7 @@ export default function LiveFeedPage() {
               >
                 {schedBusy ? 'Scheduling…' : 'Schedule stream'}
               </button>
-              {schedMsg && <p className="mt-2 text-center text-xs text-neutral-500">{schedMsg}</p>}
+              {schedMsg && <p className="mt-2 text-center text-sm text-neutral-500">{schedMsg}</p>}
               {myScheduled.length === 0 && (
                 <p className="mt-1 text-center text-[11px] text-neutral-400">
                   Nothing scheduled yet.
@@ -555,21 +555,21 @@ export default function LiveFeedPage() {
 
               {/* LIVE badge + viewers */}
               <div className="absolute left-3 top-3 flex items-center gap-2">
-                <span className="flex items-center gap-1.5 rounded-full bg-red-600 px-3 py-1 text-xs font-bold text-white">
+                <span className="flex items-center gap-1.5 rounded-full bg-red-600 px-3 py-1 text-[11px] font-bold text-white">
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
                   LIVE
                 </span>
-                <span className="flex items-center gap-1 rounded-full bg-black/55 px-2.5 py-1 text-xs text-white backdrop-blur-sm">
+                <span className="flex items-center gap-1 rounded-full bg-black/55 px-2.5 py-1 text-[11px] text-white backdrop-blur-sm">
                   <Eye className="h-3 w-3" />
                   {formatCompactCount(s.viewer_count)}
                 </span>
                 {s.featured && (
-                  <span className="rounded-full bg-gold px-2.5 py-1 text-xs font-bold text-charcoal">
+                  <span className="rounded-full bg-gold px-2.5 py-1 text-[11px] font-bold text-charcoal">
                     Featured
                   </span>
                 )}
                 {s.access_mode === 'fans' && (
-                  <span className="flex items-center gap-1 rounded-full bg-gold px-2.5 py-1 text-xs font-bold text-charcoal">
+                  <span className="flex items-center gap-1 rounded-full bg-gold px-2.5 py-1 text-[11px] font-bold text-charcoal">
                     <Crown className="h-3 w-3" />
                     Fans Only
                   </span>

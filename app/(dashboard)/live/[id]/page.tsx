@@ -12,6 +12,7 @@ import { FanBadge } from '@/components/social/FanBadge'
 import { GiftFxLayer, type GiftFxHandle } from '@/components/live/GiftFx'
 import { GiftPanel, type GiftSendResult } from '@/components/live/GiftPanel'
 import GiftObjectIcon from '@/components/live/GiftObjectIcon'
+import { CoinPrice } from '@/components/live/CoinPrice'
 import type { GiftCatalogItem } from '@/components/live/giftTypes'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -2059,7 +2060,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'loading') {
     return (
-      <div className="flex h-[calc(100dvh-4rem)] items-center justify-center bg-charcoal">
+      <div className="flex h-dvh items-center justify-center bg-charcoal">
         <div className="text-center">
           <div className="mx-auto h-10 w-10 animate-spin rounded-full border-2 border-white/20 border-t-white" />
           <p className="mt-4 text-sm text-white/60">Joining stream…</p>
@@ -2070,7 +2071,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'unauthorized' || phase === 'ended') {
     return (
-      <div className="flex h-[calc(100dvh-4rem)] items-center justify-center bg-charcoal px-6">
+      <div className="flex h-dvh items-center justify-center bg-charcoal px-6">
         <div className="text-center">
           <Radio className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">Stream ended</h1>
@@ -2088,7 +2089,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'elsewhere') {
     return (
-      <div className="flex h-[calc(100dvh-4rem)] items-center justify-center bg-charcoal px-6">
+      <div className="flex h-dvh items-center justify-center bg-charcoal px-6">
         <div className="w-full max-w-sm text-center">
           <Smartphone className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">
@@ -2115,7 +2116,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'hostelsewhere') {
     return (
-      <div className="flex h-[calc(100dvh-4rem)] items-center justify-center bg-charcoal px-6">
+      <div className="flex h-dvh items-center justify-center bg-charcoal px-6">
         <div className="w-full max-w-sm text-center">
           <Smartphone className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">
@@ -2137,7 +2138,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'notice') {
     return (
-      <div className="flex h-[calc(100dvh-4rem)] items-center justify-center bg-charcoal px-6">
+      <div className="flex h-dvh items-center justify-center bg-charcoal px-6">
         <div className="w-full max-w-sm text-center">
           <Radio className="mx-auto h-12 w-12 text-white/25" />
           <p className="mt-4 text-base font-semibold text-white">{noticeText}</p>
@@ -2155,7 +2156,7 @@ export default function StreamRoomPage() {
   if (phase === 'paid') {
     return (
       <>
-      <div className="relative flex h-[calc(100dvh-4rem)] items-center justify-center overflow-hidden bg-charcoal px-6">
+      <div className="relative flex h-dvh items-center justify-center overflow-hidden bg-charcoal px-6">
         {stream?.provider?.avatar_url && (
           <img
             src={stream.provider.avatar_url}
@@ -2177,7 +2178,7 @@ export default function StreamRoomPage() {
           >
             Connect to join
           </button>
-          <p className="mt-2 text-xs text-neutral-400">
+          <p className="mt-2 text-sm text-neutral-400">
             Connecting unlocks chat, calls, and this stream.
           </p>
           <Link href="/live" className="mt-4 inline-block text-sm font-medium text-primary">
@@ -2203,7 +2204,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'fansonly') {
     return (
-      <div className="relative flex h-[calc(100dvh-4rem)] items-center justify-center overflow-hidden bg-charcoal px-6">
+      <div className="relative flex h-dvh items-center justify-center overflow-hidden bg-charcoal px-6">
         {stream?.provider?.avatar_url && (
           <img
             src={stream.provider.avatar_url}
@@ -2267,7 +2268,7 @@ export default function StreamRoomPage() {
         </p>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
           {railStreams.length === 0 && (
-            <p className="px-2 py-3 text-xs text-white/40">No other streams are live right now.</p>
+            <p className="px-2 py-3 text-sm text-white/40">No other streams are live right now.</p>
           )}
           {railStreams.map((s) => (
             <Link
@@ -2284,9 +2285,9 @@ export default function StreamRoomPage() {
               )}
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-semibold text-white">{s.name}</span>
-                <span className="block truncate text-xs text-white/50">{s.title}</span>
+                <span className="block truncate text-[11px] text-white/50">{s.title}</span>
               </span>
-              <span className="shrink-0 rounded-md bg-red-600 px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
+              <span className="shrink-0 rounded-md bg-red-600 px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-white">
                 LIVE
               </span>
             </Link>
@@ -2349,7 +2350,7 @@ export default function StreamRoomPage() {
             awayEndsAt !== null && (
               <>
                 <p className="mt-4 text-3xl font-semibold tabular-nums text-white">{formatCountdown((awayEndsAt - Date.now()) / 1000)}</p>
-                <p className="mt-1.5 max-w-[260px] text-xs text-white/60">If {hostName} is not back by then, this live ends.</p>
+                <p className="mt-1.5 max-w-[260px] text-sm text-white/60">If {hostName} is not back by then, this live ends.</p>
               </>
             )
           ) : (
@@ -2365,7 +2366,7 @@ export default function StreamRoomPage() {
       {/* Top-left: one host chip. The LIVE tag rides inside it and
           the watching count lives in the people pill below, so the
           header stays a single uncluttered row at phone width. */}
-      <div className="absolute left-3 top-3 lg:hidden">
+      <div className="absolute left-3 top-0 pt-[max(env(safe-area-inset-top),12px)] lg:hidden">
         <div className="flex items-center gap-2 rounded-full bg-black/50 py-1 pl-1 pr-2 backdrop-blur-sm">
           {stream?.provider?.avatar_url ? (
             <img
@@ -2379,8 +2380,8 @@ export default function StreamRoomPage() {
               {hostName[0]?.toUpperCase() ?? 'H'}
             </div>
           )}
-          <span className="max-w-[104px] truncate text-[13px] font-semibold text-white">{hostName}</span>
-          <span className="flex items-center gap-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white">
+          <span className="max-w-[128px] truncate text-sm font-semibold text-white">{hostName}</span>
+          <span className="flex items-center gap-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-white">
             <span className="h-1 w-1 animate-pulse rounded-full bg-white" /> LIVE
           </span>
         </div>
@@ -2388,7 +2389,7 @@ export default function StreamRoomPage() {
 
       {/* Audience pill: people icon + watching count + top gifter,
           under the host chip. The full lists open in the sheet. */}
-      <div className="absolute left-3 top-14 z-20 lg:hidden">
+      <div className="absolute left-3 top-[calc(max(env(safe-area-inset-top),12px)+44px)] z-20 lg:hidden">
         <LeaderboardPill
           sessionId={id}
           viewerCount={viewerCount}
@@ -2401,24 +2402,24 @@ export default function StreamRoomPage() {
         <div className="absolute inset-x-3 top-[5.75rem] z-10 flex flex-col items-start gap-1.5">
           {pkBattle && pkBattle.status === 'active' && (
             <div className="flex w-full items-center justify-between gap-2 rounded-2xl bg-black/60 px-3 py-2 backdrop-blur-sm">
-              <span className="text-xs font-bold text-white">
+              <span className="text-sm font-bold text-white">
                 PK · You <span className="text-gold">{pkMine.toLocaleString()}</span>
               </span>
               <span className="rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">
                 {pkTimeLeft}
               </span>
               {pkBattle.opponent ? (
-                <Link href={`/live/${pkBattle.opponent.sessionId}`} className="truncate text-xs font-bold text-white">
+                <Link href={`/live/${pkBattle.opponent.sessionId}`} className="truncate text-sm font-bold text-white">
                   <span className="text-gold">{pkTheirs.toLocaleString()}</span>{' '}
                   {pkBattle.opponent.hostName ?? 'Opponent'}
                 </Link>
               ) : (
-                <span className="text-xs font-bold text-white">{pkTheirs.toLocaleString()}</span>
+                <span className="text-sm font-bold text-white">{pkTheirs.toLocaleString()}</span>
               )}
             </div>
           )}
           {pkBattle && pkBattle.status === 'finished' && (
-            <div className="w-full rounded-2xl bg-gold px-3 py-2 text-center text-xs font-bold text-charcoal">
+            <div className="w-full rounded-2xl bg-gold px-3 py-2 text-center text-sm font-bold text-charcoal">
               {pkIWon
                 ? 'You won the PK battle!'
                 : pkTheyWon
@@ -2427,7 +2428,7 @@ export default function StreamRoomPage() {
             </div>
           )}
           {pinnedText && (
-            <p className="max-w-full truncate rounded-full bg-gold/90 px-3 py-1.5 text-xs font-semibold text-charcoal">
+            <p className="max-w-full truncate rounded-full bg-gold/90 px-3 py-1.5 text-sm font-semibold text-charcoal">
               Pinned: {pinnedText}
             </p>
           )}
@@ -2441,7 +2442,7 @@ export default function StreamRoomPage() {
           for the state of this screen's own connection. A failed
           reconnect is a button: tapping restarts the retry ladder. */}
       {(connFailed || reconnecting || connErrorFlash || weakConn) && (
-        <div className="absolute inset-x-0 top-[4.5rem] z-30 flex justify-center px-4">
+        <div className="absolute inset-x-0 top-[calc(max(env(safe-area-inset-top),12px)+60px)] z-30 flex justify-center px-4">
           {connFailed ? (
             <button
               onClick={restartReconnect}
@@ -2459,7 +2460,7 @@ export default function StreamRoomPage() {
               {LIVE_COPY.genericFailure}
             </span>
           ) : (
-            <span className="rounded-full bg-black/60 px-3 py-1.5 text-xs font-medium text-white/85 backdrop-blur-sm">
+            <span className="rounded-full bg-black/60 px-3 py-1.5 text-sm font-medium text-white/85 backdrop-blur-sm">
               {LIVE_COPY.weakConnection}
             </span>
           )}
@@ -2503,7 +2504,7 @@ export default function StreamRoomPage() {
 
       {/* Host, microphone blocked notice: live on camera, no sound */}
       {isHostMe && hostMicBlocked && !needsCamera && (
-        <div className="absolute left-3 top-[6.75rem] z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full bg-red-600/90 py-1.5 pl-3 pr-1.5 text-xs font-medium text-white backdrop-blur">
+        <div className="absolute left-3 top-[6.75rem] z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full bg-red-600/90 py-1.5 pl-3 pr-1.5 text-sm font-medium text-white backdrop-blur">
           <MicOff className="h-3.5 w-3.5 shrink-0" />
           <span>Microphone blocked: viewers cannot hear you</span>
           <button
@@ -2556,7 +2557,7 @@ export default function StreamRoomPage() {
       )}
 
       {/* Top-right: PiP + share + close */}
-      <div className="absolute right-3 top-3 flex items-center gap-1.5">
+      <div className="absolute right-3 top-[max(env(safe-area-inset-top),12px)] flex items-center gap-1.5">
         <Tooltip label="Stream controls" side="bottom">
           <button
             onClick={() => setPanelOpen(true)}
@@ -2641,13 +2642,13 @@ export default function StreamRoomPage() {
               <div className="mt-3 flex gap-2 pb-3">
                 <button
                   onClick={() => setAudienceTab('gifters')}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${audienceTab === 'gifters' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
+                  className={`rounded-full px-3.5 py-1.5 text-sm font-bold ${audienceTab === 'gifters' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
                 >
                   Top gifters
                 </button>
                 <button
                   onClick={() => setAudienceTab('viewers')}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${audienceTab === 'viewers' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
+                  className={`rounded-full px-3.5 py-1.5 text-sm font-bold ${audienceTab === 'viewers' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
                 >
                   Watching ({formatCompactCount(Math.max(viewerCount, audience.length))})
                 </button>
@@ -2665,16 +2666,16 @@ export default function StreamRoomPage() {
                       {p.avatar ? (
                         <img src={p.avatar} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" draggable={false} />
                       ) : (
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-white">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-bold text-white">
                           {p.name[0]?.toUpperCase() ?? 'S'}
                         </span>
                       )}
                       <span className="min-w-0 flex-1 truncate text-sm text-white">{p.name}</span>
                       {p.id === hostId && (
-                        <span className="shrink-0 rounded-full bg-red-600 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white">Host</span>
+                        <span className="shrink-0 rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">Host</span>
                       )}
                       {p.id === myId && (
-                        <span className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white/80">You</span>
+                        <span className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white/80">You</span>
                       )}
                     </div>
                   ))}
@@ -2776,13 +2777,13 @@ export default function StreamRoomPage() {
               </button>
             </div>
             {!isHostMe && canModerate && (
-              <p className="mt-2 text-xs text-neutral-500">
+              <p className="mt-2 text-sm text-neutral-500">
                 You are a moderator here. Tap a name in chat to delete a message or mute its author.
               </p>
             )}
             {/* Video quality (all viewers) */}
             <div className="mt-4">
-              <p className="text-xs font-bold uppercase tracking-wide text-neutral-400">Video quality</p>
+              <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Video quality</p>
               <div className="mt-2 grid grid-cols-4 gap-2">
                 {QUALITY_OPTIONS.map((o) => (
                   <button
@@ -2798,7 +2799,7 @@ export default function StreamRoomPage() {
                   </button>
                 ))}
               </div>
-              <p className="mt-2 text-xs text-neutral-500">
+              <p className="mt-2 text-sm text-neutral-500">
                 Auto adjusts to your network strength. High, Medium and Low cap the picture quality for
                 this device.
               </p>
@@ -2807,7 +2808,7 @@ export default function StreamRoomPage() {
               <div className="mt-4 space-y-5">
                 {/* Pin */}
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wide text-neutral-400">Pinned message</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Pinned message</p>
                   {pinEditing ? (
                     <div className="mt-2 flex gap-2">
                       <input
@@ -2843,7 +2844,7 @@ export default function StreamRoomPage() {
                           setPinDraft(pinnedText ?? '')
                           setPinEditing(true)
                         }}
-                        className="shrink-0 min-h-[44px] rounded-xl bg-cream px-3 py-2 text-xs font-semibold text-charcoal"
+                        className="shrink-0 min-h-[44px] rounded-xl bg-cream px-3 py-2 text-sm font-semibold text-charcoal"
                       >
                         {pinnedText ? 'Edit pin' : 'Add pin'}
                       </button>
@@ -2859,7 +2860,7 @@ export default function StreamRoomPage() {
                               setPanelMsg(e instanceof Error ? e.message : 'Could not clear pin')
                             }
                           }}
-                          className="shrink-0 min-h-[44px] rounded-xl bg-red-50 px-3 py-2 text-xs font-semibold text-red-600"
+                          className="shrink-0 min-h-[44px] rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-600"
                         >
                           Clear
                         </button>
@@ -2870,7 +2871,7 @@ export default function StreamRoomPage() {
 
                 {/* Slow mode */}
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wide text-neutral-400">Slow mode</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Slow mode</p>
                   <select
                     value={slowSel}
                     onChange={async (e) => {
@@ -2894,7 +2895,7 @@ export default function StreamRoomPage() {
 
                 {/* Blocked words */}
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wide text-neutral-400">Blocked words</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Blocked words</p>
                   <div className="mt-2 flex gap-2">
                     <input
                       value={blockedDraft}
@@ -2923,7 +2924,7 @@ export default function StreamRoomPage() {
 
                 {/* Moderators */}
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wide text-neutral-400">Moderators</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Moderators</p>
                   <div className="mt-2 flex gap-2">
                     <input
                       value={modUsername}
@@ -2966,7 +2967,7 @@ export default function StreamRoomPage() {
 
                 {/* Co-host */}
                 <div>
-                  <p className="flex items-center gap-1 text-xs font-bold uppercase tracking-wide text-neutral-400">
+                  <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-neutral-400">
                     Co-host
                     <HelpTip text="Invite another companion by username and, once they accept, they join this stream live on camera beside you." />
                   </p>
@@ -3007,7 +3008,7 @@ export default function StreamRoomPage() {
 
                 {/* PK battle */}
                 <div>
-                  <p className="flex items-center gap-1 text-xs font-bold uppercase tracking-wide text-neutral-400">
+                  <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-neutral-400">
                     PK battle
                     <HelpTip text="A PK is a 10 minute gift contest against another live host. Viewers on both sides send gifts, the host with the most gift coins wins, and every gift still pays out as normal earnings." />
                   </p>
@@ -3062,7 +3063,7 @@ export default function StreamRoomPage() {
                 </div>
               </div>
             )}
-            {panelMsg && <p className="mt-4 text-center text-xs font-medium text-neutral-500">{panelMsg}</p>}
+            {panelMsg && <p className="mt-4 text-center text-sm font-medium text-neutral-500">{panelMsg}</p>}
           </div>
         </div>
       )}
@@ -3103,7 +3104,7 @@ export default function StreamRoomPage() {
           discovery surface there. */}
       {!isHostMe && nextMsg && (
         <div className="pointer-events-none absolute inset-x-0 bottom-44 z-20 flex justify-center lg:hidden">
-          <span className="rounded-full bg-black/70 px-4 py-2 text-xs font-semibold text-white backdrop-blur-sm">
+          <span className="rounded-full bg-black/70 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm">
             {nextMsg}
           </span>
         </div>
@@ -3126,11 +3127,11 @@ export default function StreamRoomPage() {
               {j.avatar ? (
                 <img src={j.avatar} alt="" className="h-5 w-5 rounded-full object-cover" draggable={false} />
               ) : (
-                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-bold ${j.gold ? 'bg-gold text-charcoal' : 'bg-primary text-white'}`}>
+                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${j.gold ? 'bg-gold text-charcoal' : 'bg-primary text-white'}`}>
                   {j.name[0]?.toUpperCase() ?? 'S'}
                 </span>
               )}
-              <span className="text-xs text-white">
+              <span className="text-sm text-white">
                 <span className="font-semibold">{j.name}</span> <span className="text-white/70">joined</span>
               </span>
               {j.gold && <Crown className="h-3.5 w-3.5 text-gold" aria-hidden />}
@@ -3146,9 +3147,9 @@ export default function StreamRoomPage() {
       >
         {visibleMessages.map((m) => (
           <div key={m.id} className={m.gift ? 'w-fit max-w-full rounded-2xl bg-gold/25 px-2.5 py-1.5 ring-1 ring-gold/60 backdrop-blur-[2px]' : 'w-fit max-w-full rounded-2xl bg-black/35 px-2.5 py-1.5 backdrop-blur-[2px]'}>
-            <p className="pointer-events-auto text-[13px] leading-snug text-white">
+            <p className="pointer-events-auto text-sm leading-snug text-white">
               {typeof m.level === 'number' && (
-                <span className="mr-1 rounded-full bg-gold px-1.5 py-px align-middle text-[9px] font-bold text-charcoal">
+                <span className="mr-1 rounded-full bg-gold px-1.5 py-px align-middle text-[11px] font-bold text-charcoal">
                   FAN {m.level}
                 </span>
               )}
@@ -3177,7 +3178,7 @@ export default function StreamRoomPage() {
 
       {/* Gate notice: leak scan, blocked word, mute, or slow mode */}
       {chatBlocked && (
-        <div className="absolute inset-x-3 bottom-[4.5rem] z-30 animate-pop-in rounded-2xl bg-red-500/95 px-4 py-2.5 text-center text-xs font-semibold text-white shadow-lg lg:hidden">
+        <div className="absolute inset-x-3 bottom-[4.5rem] z-30 animate-pop-in rounded-2xl bg-red-500/95 px-4 py-2.5 text-center text-sm font-semibold text-white shadow-lg lg:hidden">
           {chatBlocked}
         </div>
       )}
@@ -3186,7 +3187,7 @@ export default function StreamRoomPage() {
       {cohostInvite === 'invited' && (
         <div className="absolute inset-x-3 bottom-36 z-30 rounded-2xl bg-white p-4 shadow-xl lg:mx-auto lg:max-w-md">
           <p className="text-sm font-bold text-charcoal">Co-host invitation</p>
-          <p className="mt-0.5 text-xs text-neutral-500">
+          <p className="mt-0.5 text-sm text-neutral-500">
             {hostName} invited you to publish in this stream. Your camera and mic will go live to
             every viewer.
           </p>
@@ -3341,24 +3342,25 @@ export default function StreamRoomPage() {
                 }`}
               >
                 <GiftObjectIcon giftId={g.id} size={30} />
-                <span className="text-[11px] font-medium leading-tight text-white">{g.name}</span>
-                <span className="text-[11px] font-bold leading-tight text-gold">
-                  {sendingGift === g.id ? '...' : g.coin_cost.toLocaleString()}
-                  <span className="ml-1 font-normal text-white/45">≈ {ngnForCoins(g.coin_cost)}</span>
-                </span>
+                <span className="text-sm font-medium leading-tight text-white">{g.name}</span>
+                {sendingGift === g.id ? (
+                  <span className="text-sm font-bold leading-tight text-gold">...</span>
+                ) : (
+                  <CoinPrice coins={g.coin_cost} className="text-sm font-bold leading-tight text-gold" twinClassName="ml-1 text-white/45" />
+                )}
               </button>
             ))}
             {catalog.length === 0 && (
-              <span className="text-xs text-white/40">Gift catalog unavailable.</span>
+              <span className="text-sm text-white/40">Gift catalog unavailable.</span>
             )}
           </div>
-          <span className="flex shrink-0 items-center gap-1 rounded-full bg-gold/15 px-3 py-1.5 text-xs font-bold text-gold">
+          <span className="flex shrink-0 items-center gap-1 rounded-full bg-gold/15 px-3 py-1.5 text-sm font-bold text-gold">
             <span className="inline-block h-3 w-3 rounded-full bg-gold" />
-            {balance === null ? '...' : balance.toLocaleString()} coins
+            {balance === null ? '...' : <CoinPrice coins={balance} twinClassName="ml-1 text-gold/70" />}
           </span>
           <button
             onClick={() => openGiftPanel('gifts')}
-            className="shrink-0 min-h-[44px] rounded-full bg-white/10 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/15"
+            className="shrink-0 min-h-[44px] rounded-full bg-white/10 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-white/15"
           >
             All gifts
           </button>
@@ -3392,22 +3394,22 @@ export default function StreamRoomPage() {
             )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-bold text-white">{hostName}</p>
-              <p className="truncate text-xs text-white/50">{stream?.title ?? 'Live stream'}</p>
+              <p className="truncate text-[11px] text-white/50">{stream?.title ?? 'Live stream'}</p>
             </div>
             <span className="flex shrink-0 items-center gap-1 rounded-md bg-red-600 px-2 py-1 text-[11px] font-bold tracking-wide text-white">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" /> LIVE
             </span>
           </div>
           <div className="mt-3 flex items-center gap-2">
-            <span className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-white">
+            <span className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-medium text-white">
               <Eye className="h-3.5 w-3.5" aria-hidden /> {formatCompactCount(viewerCount)} watching
             </span>
-            <span className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-white">
+            <span className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-medium text-white">
               <Heart className="h-3.5 w-3.5" aria-hidden /> {formatCompactCount(likes)} likes
             </span>
           </div>
           {pinnedText && (
-            <p className="mt-3 rounded-xl bg-gold/15 px-3 py-2 text-xs font-medium text-gold">
+            <p className="mt-3 rounded-xl bg-gold/15 px-3 py-2 text-sm font-medium text-gold">
               Pinned: {pinnedText}
             </p>
           )}
@@ -3427,12 +3429,12 @@ export default function StreamRoomPage() {
         >
           <div className="flex flex-col gap-2">
             {visibleMessages.length === 0 && (
-              <p className="text-xs text-white/40">No comments yet. Say the first hello.</p>
+              <p className="text-sm text-white/40">No comments yet. Say the first hello.</p>
             )}
             {visibleMessages.map((m) => (
-              <p key={m.id} className="text-[13px] leading-snug text-white">
+              <p key={m.id} className="text-sm leading-snug text-white">
                 {typeof m.level === 'number' && (
-                  <span className="mr-1 rounded-full bg-gold px-1.5 py-px align-middle text-[9px] font-bold text-charcoal">
+                  <span className="mr-1 rounded-full bg-gold px-1.5 py-px align-middle text-[11px] font-bold text-charcoal">
                     FAN {m.level}
                   </span>
                 )}
@@ -3451,7 +3453,7 @@ export default function StreamRoomPage() {
         </div>
 
         {chatBlocked && (
-          <p className="mx-3 mb-2 rounded-xl bg-red-500/95 px-3 py-2 text-center text-xs font-semibold text-white">
+          <p className="mx-3 mb-2 rounded-xl bg-red-500/95 px-3 py-2 text-center text-sm font-semibold text-white">
             {chatBlocked}
           </p>
         )}

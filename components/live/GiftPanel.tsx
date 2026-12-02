@@ -8,6 +8,7 @@ import { ChevronLeft, Star, X } from '@/lib/icons'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
 import type { GiftCatalogItem } from './giftTypes'
 import GiftObjectIcon from './GiftObjectIcon'
+import { CoinPrice } from './CoinPrice'
 
 type PanelTab = 'all' | 'favs' | 'recent' | 'premium' | GiftCategoryKey
 
@@ -305,7 +306,7 @@ export function GiftPanel({
               <button
                 onClick={() => setView('gifts')}
                 aria-label="Back to gifts"
-                className="flex min-h-[44px] items-center gap-1 rounded-full bg-white/10 py-2 pl-2 pr-4 text-xs font-bold text-white"
+                className="flex min-h-[44px] items-center gap-1 rounded-full bg-white/10 py-2 pl-2 pr-4 text-sm font-bold text-white"
               >
                 <ChevronLeft className="h-4 w-4" aria-hidden /> Gifts
               </button>
@@ -313,10 +314,9 @@ export function GiftPanel({
               <span className="w-[76px]" />
             </div>
             <div className="mb-3 flex items-center justify-between rounded-2xl bg-white/5 px-4 py-3 ring-1 ring-white/10">
-              <span className="text-xs font-medium text-white/60">Your balance</span>
+              <span className="text-[11px] font-medium text-white/60">Your balance</span>
               <span className={`text-sm font-bold ${balancePulse ? 'animate-pulse text-gold' : 'text-white'}`}>
-                {balance === null ? '...' : balance.toLocaleString()} coins
-                {balance !== null && <span className="ml-1.5 text-xs font-medium text-white/50">≈ ₦{(balance * 10).toLocaleString()}</span>}
+                {balance === null ? '...' : <CoinPrice coins={balance} twinClassName="ml-1.5 text-white/50" />}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -332,15 +332,15 @@ export function GiftPanel({
                   }`}
                 >
                   {p.id === 'popular' && (
-                    <span className="absolute -top-2 right-3 rounded-full bg-gold px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-charcoal">
+                    <span className="absolute -top-2 right-3 rounded-full bg-gold px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-charcoal">
                       Most popular
                     </span>
                   )}
                   <span className="block text-lg font-extrabold leading-tight text-white">
-                    {p.coins.toLocaleString()} <span className="text-xs font-bold text-white/60">coins</span>
+                    {p.coins.toLocaleString()} <span className="text-sm font-bold text-white/60">coins</span>
                   </span>
-                  <span className="mt-0.5 block text-xs font-semibold text-gold">₦{p.priceNgn.toLocaleString()}</span>
-                  <span className="mt-1 block text-[10px] font-medium uppercase tracking-wide text-white/40">{p.label}</span>
+                  <span className="mt-0.5 block text-sm font-semibold text-gold">₦{p.priceNgn.toLocaleString()}</span>
+                  <span className="mt-1 block text-[11px] font-medium uppercase tracking-wide text-white/40">{p.label}</span>
                   {buying === p.id && <span className="mt-1 block text-[11px] font-semibold text-white/70">Opening checkout...</span>}
                 </button>
               ))}
@@ -348,13 +348,13 @@ export function GiftPanel({
             {awaitingPay && (
               <div className="mt-3 flex items-center gap-2.5 rounded-2xl bg-gold/15 px-4 py-3 ring-1 ring-gold/50">
                 <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-gold/30 border-t-gold" aria-hidden />
-                <p className="text-xs leading-relaxed text-white/85">
+                <p className="text-sm leading-relaxed text-white/85">
                   Checkout is open in a new tab. Pay there and your coins appear here on their own.
                   The stream keeps playing.
                 </p>
               </div>
             )}
-            {buyError && <p className="mt-3 text-center text-xs font-medium text-red-300">{buyError}</p>}
+            {buyError && <p className="mt-3 text-center text-sm font-medium text-red-300">{buyError}</p>}
             <p className="mt-3 text-center text-[11px] text-white/40">
               Secure checkout by Paystack: card, transfer, or USSD. Coins land as soon as payment confirms.
             </p>
@@ -382,7 +382,7 @@ export function GiftPanel({
                     <button
                       key={g.id}
                       onClick={() => tapMenuEntry(g)}
-                      className={`flex min-h-[44px] shrink-0 items-center gap-2 rounded-full border px-3 py-2 text-left text-xs text-white transition-all active:scale-95 ${
+                      className={`flex min-h-[44px] shrink-0 items-center gap-2 rounded-full border px-3 py-2 text-left text-sm text-white transition-all active:scale-95 ${
                         selectedId === g.id ? 'border-gold/70 bg-gold/10' : 'border-white/10 bg-white/5'
                       }`}
                     >
@@ -411,7 +411,7 @@ export function GiftPanel({
                   key={t.key}
                   onClick={() => setTab(t.key)}
                   aria-pressed={tab === t.key}
-                  className={`min-h-[40px] shrink-0 rounded-full px-3.5 py-2 text-xs font-bold transition-colors ${
+                  className={`min-h-[40px] shrink-0 rounded-full px-3.5 py-2 text-sm font-bold transition-colors ${
                     tab === t.key
                       ? t.key === 'premium'
                         ? 'bg-gold text-charcoal'
@@ -427,7 +427,7 @@ export function GiftPanel({
             {needTopup && (
               <div className="mb-3 rounded-2xl border border-gold/40 bg-gold/10 p-3 text-center">
                 <p className="text-sm font-semibold text-gold">Not enough coins</p>
-                <p className="mt-0.5 text-xs text-white/60">
+                <p className="mt-0.5 text-sm text-white/60">
                   Tap Buy coins below to top up without leaving the stream.
                 </p>
               </div>
@@ -458,11 +458,16 @@ export function GiftPanel({
                       } ${selectedId === g.id ? 'ring-2 ring-gold' : ''} ${unaffordable ? 'opacity-60' : ''}`}
                     >
                       <GiftObjectIcon giftId={g.id} size={46} />
-                      <span className="mt-1 text-[11px] font-medium text-white">{g.name}</span>
-                      <span className="text-[11px] font-bold text-gold">
-                        {sendingId === g.id ? '…' : `${g.coin_cost.toLocaleString()} coins`}
-                      </span>
-                      <span className="text-[10px] text-white/45">≈ {ngnForCoins(g.coin_cost)}</span>
+                      <span className="mt-1 text-sm font-medium text-white">{g.name}</span>
+                      {sendingId === g.id ? (
+                        <span className="text-sm font-bold text-gold">…</span>
+                      ) : (
+                        <CoinPrice
+                          coins={g.coin_cost}
+                          className="flex flex-col items-center text-sm font-bold text-gold"
+                          twinClassName="ml-0 text-white/45"
+                        />
+                      )}
                     </button>
                     <button
                       onClick={() => toggleFav(g)}
@@ -527,15 +532,14 @@ export function GiftPanel({
 
             <div className="mt-3 flex items-center justify-between gap-3">
               <span
-                className={`flex items-center gap-1.5 rounded-full bg-gold/15 px-3 py-2 text-xs font-bold text-gold ${balancePulse ? 'giftfx-pulse-once' : ''}`}
+                className={`flex items-center gap-1.5 rounded-full bg-gold/15 px-3 py-2 text-sm font-bold text-gold ${balancePulse ? 'giftfx-pulse-once' : ''}`}
               >
                 <span className="inline-block h-3 w-3 rounded-full bg-gold" />
-                {balance === null ? '…' : balance.toLocaleString()} coins
-                {balance !== null && <span className="font-normal text-gold/70">≈ {ngnForCoins(balance)}</span>}
+                {balance === null ? '…' : <CoinPrice coins={balance} twinClassName="ml-1.5 text-gold/70" />}
               </span>
               <button
                 onClick={() => setView('packages')}
-                className={`flex min-h-[44px] items-center rounded-full bg-gold px-5 py-2.5 text-xs font-bold text-charcoal transition-all active:scale-95 ${needTopup ? 'giftfx-pulse-once' : ''}`}
+                className={`flex min-h-[44px] items-center rounded-full bg-gold px-5 py-2.5 text-sm font-bold text-charcoal transition-all active:scale-95 ${needTopup ? 'giftfx-pulse-once' : ''}`}
               >
                 Buy coins
               </button>

@@ -66,20 +66,20 @@ export default function StreamEndedPage() {
               <div className="rounded-2xl bg-cream p-4">
                 <Clock className="mx-auto h-5 w-5 text-neutral-400" aria-hidden />
                 <p className="mt-1 text-lg font-bold text-charcoal">{minutes ?? '…'}</p>
-                <p className="text-xs text-neutral-500">minutes</p>
+                <p className="text-[11px] text-neutral-500">minutes</p>
               </div>
               <div className="rounded-2xl bg-cream p-4">
                 <Gift className="mx-auto h-5 w-5 text-gold" aria-hidden />
                 <p className="mt-1 text-lg font-bold text-charcoal">{summary.giftCount}</p>
-                <p className="text-xs text-neutral-500">gifts</p>
+                <p className="text-[11px] text-neutral-500">gifts</p>
               </div>
               <div className="rounded-2xl bg-cream p-4">
                 <Coins className="mx-auto h-5 w-5 text-primary" aria-hidden />
                 <p className="mt-1 text-lg font-bold text-charcoal">{summary.giftEarnings.toLocaleString()}</p>
-                <p className="text-xs text-neutral-500">coins earned</p>
+                <p className="text-[11px] text-neutral-500">coins earned</p>
               </div>
             </div>
-            <p className="mt-4 flex items-center justify-center gap-1.5 text-xs text-neutral-400">
+            <p className="mt-4 flex items-center justify-center gap-1.5 text-sm text-neutral-400">
               <Eye className="h-3.5 w-3.5" aria-hidden /> ≈ {ngnForCoins(summary.giftEarnings)} at ₦10 per coin
             </p>
             <div className="mt-6 flex gap-3">
