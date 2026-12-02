@@ -11,7 +11,8 @@ export { vipTierName }
  * The floating chat over the stage (Phase 1 shell). Messages keep
  * the packet data the server already sends: the sender's name and
  * body, the VIP tier (vipTier, from gifter stats), the fan level
- * with this host (level) and the fan club badge. The floating
+ * with this host (level), the fan club badge, and the moderator
+ * flag (mod, from live_moderators) behind the MOD badge. The floating
  * window shows at most 5 messages; each fades out at 12 seconds
  * (the .live-chat-msg keyframes, opacity and transform only) and
  * the page's list cap removes the node after that. Tap and hold
@@ -34,6 +35,8 @@ export interface ChatFeedMessage {
   level?: number
   /** VIP gift tier 1..5, from the chat packet. */
   vipTier?: number
+  /** Appointed moderator of this host, from the chat packet. */
+  mod?: boolean
   gift?: boolean
 }
 
@@ -68,6 +71,11 @@ export function ChatFeedRow({ m, hostId, isFan, canModerate, onModTarget, varian
       {m.senderId && hostId && m.senderId === hostId && (
         <span className="mr-1 rounded-full bg-red-600 px-1.5 py-px align-middle text-[11px] font-bold uppercase tracking-wide text-white">
           Host
+        </span>
+      )}
+      {m.mod && !(m.senderId && hostId && m.senderId === hostId) && (
+        <span className="mr-1 rounded-full bg-white/20 px-1.5 py-px align-middle text-[11px] font-bold uppercase tracking-wide text-white">
+          Mod
         </span>
       )}
       <button

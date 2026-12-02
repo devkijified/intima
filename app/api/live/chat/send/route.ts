@@ -228,6 +228,10 @@ export async function POST(req: NextRequest) {
       tier: display.tier,
       level: display.fanLevel,
       fan: display.fan,
+      // Appointed moderator of this host (live_moderators): the
+      // room renders the MOD badge from this flag. The host's own
+      // messages derive their badge from the sender id instead.
+      mod: access.isModerator,
       body: text,
       ts: Date.now(),
     };

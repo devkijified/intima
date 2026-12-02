@@ -36,6 +36,13 @@ import { LIVE_COPY } from '@/lib/live/copy'
 import { useLiveRoom, ReconnectLoop, noteStageGesture, soundRemembered, stageGestureSeen } from '@/lib/live/useLiveRoom'
 import { HostDock } from '@/components/live/room/HostDock'
 import { ModSheet } from '@/components/live/room/ModSheet'
+import {
+  MOD_PERM_KEYS,
+  MOD_PERM_LABELS,
+  normalizeModPerms,
+  type ModPerm,
+  type ModPerms,
+} from '@/lib/live/modPerms'
 import { useLowBatteryWarning, useScreenAwake } from '@/components/live/room/useHostPresentation'
 import { takeHandoffTracks } from '@/lib/live/mediaHandoff'
 import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Radio, Send, Settings, ShareForward, X,
@@ -112,6 +119,8 @@ interface ChatMsg {
   level?: number
   /** VIP gift tier 1..5 from the chat packet (display only). */
   vipTier?: number
+  /** Appointed moderator of the host, from the chat packet. */
+  mod?: boolean
   gift?: boolean
 }
 
@@ -307,7 +316,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const blockedRef = useRef<Set<string>>(new Set())
   const [modTarget, setModTarget] = useState<ChatMsg | null>(null)
   // Whether the person in the moderation sheet is already one of
-  // this stream's moderators (drives the sheet's toggle label).
+  // the host's moderators (drives the sheet's toggle label).
   const [modTargetIsMod, setModTargetIsMod] = useState(false)
   const [myId, setMyId] = useState<string | null>(null)
 
@@ -354,6 +363,9 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const deletedRef = useRef<Set<string>>(new Set())
   const [pinnedText, setPinnedText] = useState<string | null>(null)
   const [isModerator, setIsModerator] = useState(false)
+  // My own moderator permissions with this host (null while I am
+  // not one): the moderation sheet shows only what they allow.
+  const [myModPerms, setMyModPerms] = useState<ModPerms | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
   // Phase 1 shell: the companion sheet behind the host chip, the
   // viewer's More sheet (report, quality, sound), a dismissed pin
@@ -441,6 +453,11 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [slowSel, setSlowSel] = useState(0)
   const [blockedDraft, setBlockedDraft] = useState('')
   const [modUsername, setModUsername] = useState('')
+  // The host's appointed moderators with their permission sets,
+  // for the panel list and its toggles (live_moderators rows).
+  const [panelMods, setPanelMods] = useState<
+    { userId: string; name: string; perms: ModPerms }[]
+  >([])
   const [cohostUsername, setCohostUsername] = useState('')
   const [panelMsg, setPanelMsg] = useState('')
   const [pkBattle, setPkBattle] = useState<PkBattleState | null>(null)
@@ -722,6 +739,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           avatar?: string | null
           tier?: number
           fan?: boolean
+          mod?: boolean
           total?: number
           delta?: number
           type?: string
@@ -862,6 +880,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
             senderId: sid,
             level: typeof parsed.level === 'number' ? parsed.level : undefined,
             vipTier: typeof parsed.tier === 'number' ? parsed.tier : undefined,
+            mod: parsed.mod === true ? true : undefined,
           })
         }
       } catch {
@@ -1455,12 +1474,15 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       }
 
       // Am I an appointed moderator or an invited co-host here?
+      // Moderators are appointed per host (live_moderators), so
+      // the row follows me across all of her sessions, and its
+      // perms shape what the moderation sheet offers me.
       const [{ data: myMod }, { data: myCohost }] = await Promise.all([
         supabase
-          .from('stream_moderators')
-          .select('id')
-          .eq('session_id', id)
-          .eq('moderator_id', user.id)
+          .from('live_moderators')
+          .select('id, perms')
+          .eq('host_id', session.provider_id)
+          .eq('user_id', user.id)
           .maybeSingle(),
         supabase
           .from('live_cohosts')
@@ -1470,7 +1492,12 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           .maybeSingle(),
       ])
       if (!cancelled) {
-        if (myMod) setIsModerator(true)
+        if (myMod) {
+          setIsModerator(true)
+          setMyModPerms(
+            normalizeModPerms((myMod as { perms?: unknown }).perms)
+          )
+        }
         if (myCohost?.status === 'invited') setCohostInvite('invited')
         else if (myCohost?.status === 'accepted') setCohostInvite('accepted')
       }
@@ -1564,7 +1591,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         const hRes = await fetch(`/api/live/chat/history?sessionId=${encodeURIComponent(id)}`)
         if (hRes.ok) {
           const hj = (await hRes.json()) as {
-            messages?: { id: string; uid: string; name?: string; body?: string; level?: number; tier?: number }[]
+            messages?: { id: string; uid: string; name?: string; body?: string; level?: number; tier?: number; mod?: boolean }[]
           }
           if (!cancelled && Array.isArray(hj.messages)) {
             const seeded: ChatMsg[] = hj.messages.map((m) => ({
@@ -1575,6 +1602,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
               senderId: m.uid,
               level: typeof m.level === 'number' ? m.level : undefined,
               vipTier: typeof m.tier === 'number' ? m.tier : undefined,
+              mod: m.mod === true ? true : undefined,
             }))
             setMessages((prev) => {
               const seen = new Set(prev.map((p) => p.id))
@@ -1774,7 +1802,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       })
       const j = (await res.json().catch(() => ({}))) as {
         error?: string
-        message?: { id: string; uid: string; name: string; body: string; level?: number; tier?: number }
+        message?: { id: string; uid: string; name: string; body: string; level?: number; tier?: number; mod?: boolean }
       }
       if (!res.ok) {
         showChatError(j.error || 'Message could not be sent')
@@ -1790,6 +1818,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           senderId: j.message.uid,
           level: typeof j.message.level === 'number' ? j.message.level : undefined,
           vipTier: typeof j.message.tier === 'number' ? j.message.tier : undefined,
+          mod: j.message.mod === true ? true : undefined,
         })
       }
       setDraft('')
@@ -1812,6 +1841,82 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       return j
     },
     [id]
+  )
+
+  // The host's moderator list for the controls panel: names and
+  // permission sets from live_moderators, refreshed whenever the
+  // panel opens and after an appoint or remove lands.
+  const loadPanelMods = useCallback(async () => {
+    if (!hostId) return
+    const supabase = createClient()
+    const { data: rows } = await supabase
+      .from('live_moderators')
+      .select('user_id, perms')
+      .eq('host_id', hostId)
+      .order('created_at', { ascending: true })
+    const list = (rows ?? []) as { user_id: string; perms?: unknown }[]
+    if (list.length === 0) {
+      setPanelMods([])
+      return
+    }
+    const { data: profs } = await supabase
+      .from('profiles')
+      .select('id, display_name, full_name, username')
+      .in('id', list.map((r) => r.user_id))
+    const nameById = new Map<string, string>(
+      (
+        (profs ?? []) as {
+          id: string
+          display_name: string | null
+          full_name: string | null
+          username: string | null
+        }[]
+      ).map((p) => [
+        p.id,
+        p.display_name || p.full_name || (p.username ? `@${p.username}` : 'Moderator'),
+      ])
+    )
+    setPanelMods(
+      list.map((r) => ({
+        userId: r.user_id,
+        name: nameById.get(r.user_id) ?? 'Moderator',
+        perms: normalizeModPerms(r.perms),
+      }))
+    )
+  }, [hostId])
+
+  useEffect(() => {
+    if (panelOpen && myId && hostId && myId === hostId) {
+      void loadPanelMods()
+    }
+  }, [panelOpen, myId, hostId, loadPanelMods])
+
+  // One permission toggle for one moderator: optimistic, and the
+  // moderate route is the authority, so a refusal puts the
+  // switch back and says why.
+  const toggleModPerm = useCallback(
+    async (mod: { userId: string; perms: ModPerms }, key: ModPerm) => {
+      const next: ModPerms = { ...mod.perms, [key]: !mod.perms[key] }
+      setPanelMods((prev) =>
+        prev.map((m) => (m.userId === mod.userId ? { ...m, perms: next } : m))
+      )
+      try {
+        await callModerate({
+          action: 'set_mod_perms',
+          targetUserId: mod.userId,
+          perms: next,
+        })
+        setPanelMsg('Moderator permissions saved.')
+      } catch (e) {
+        setPanelMods((prev) =>
+          prev.map((m) =>
+            m.userId === mod.userId ? { ...m, perms: mod.perms } : m
+          )
+        )
+        setPanelMsg(e instanceof Error ? e.message : 'Could not save permissions')
+      }
+    },
+    [callModerate]
   )
 
   // Open the stream controls panel, optionally at one named
@@ -2002,10 +2107,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     let live = true
     ;(async () => {
       const { data } = await supabase
-        .from('stream_moderators')
+        .from('live_moderators')
         .select('id')
-        .eq('session_id', id)
-        .eq('moderator_id', senderId)
+        .eq('host_id', hostId)
+        .eq('user_id', senderId)
         .maybeSingle()
       if (live) setModTargetIsMod(!!data)
     })()
@@ -3380,6 +3485,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         <ModSheet
           target={modTarget}
           isHost={isHostMe}
+          perms={isHostMe ? null : myModPerms}
           targetIsModerator={modTargetIsMod}
           onDelete={handleModDelete}
           onMute={handleModMute}
@@ -3595,6 +3701,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                           await callModerate({ action: 'appoint_mod', targetUsername: modUsername.trim() })
                           setPanelMsg(`@${modUsername.trim()} is now a moderator.`)
                           setModUsername('')
+                          void loadPanelMods()
                         } catch (e) {
                           setPanelMsg(e instanceof Error ? e.message : 'Could not appoint')
                         }
@@ -3610,6 +3717,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                           await callModerate({ action: 'remove_mod', targetUsername: modUsername.trim() })
                           setPanelMsg(`@${modUsername.trim()} is no longer a moderator.`)
                           setModUsername('')
+                          void loadPanelMods()
                         } catch (e) {
                           setPanelMsg(e instanceof Error ? e.message : 'Could not remove')
                         }
@@ -3619,6 +3727,43 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                       Remove
                     </button>
                   </div>
+                  {panelMods.length > 0 && (
+                    <div className="mt-3 space-y-3">
+                      {panelMods.map((mod) => (
+                        <div
+                          key={mod.userId}
+                          className="rounded-2xl bg-white/5 px-3.5 py-3 ring-1 ring-white/10"
+                        >
+                          <p className="text-sm font-semibold text-white">{mod.name}</p>
+                          <p className="mt-0.5 text-sm text-white/50">
+                            What this moderator may do in your lives.
+                          </p>
+                          <div className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-2.5">
+                            {MOD_PERM_KEYS.map((key) => (
+                              <div key={key} className="flex items-center justify-between gap-2">
+                                <span className="text-sm text-white/70">{MOD_PERM_LABELS[key]}</span>
+                                <button
+                                  role="switch"
+                                  aria-checked={mod.perms[key]}
+                                  aria-label={`${MOD_PERM_LABELS[key]} for ${mod.name}`}
+                                  onClick={() => void toggleModPerm(mod, key)}
+                                  className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
+                                    mod.perms[key] ? 'bg-gold' : 'bg-white/20'
+                                  }`}
+                                >
+                                  <span
+                                    className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                                      mod.perms[key] ? 'left-[22px]' : 'left-0.5'
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Co-host */}

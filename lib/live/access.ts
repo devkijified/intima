@@ -1,4 +1,12 @@
 import { serviceDb } from '@/lib/supabase/service';
+import {
+  normalizeModPerms,
+  type ModPerm,
+  type ModPerms,
+} from '@/lib/live/modPerms';
+
+export { ALL_MOD_PERMS, normalizeModPerms, parseModPerms } from '@/lib/live/modPerms';
+export type { ModPerm, ModPerms } from '@/lib/live/modPerms';
 
 /**
  * Shared live-room access and fan-points helpers for API routes.
@@ -140,10 +148,10 @@ export async function resolveLiveAccess(
       .eq('status', 'accepted')
       .maybeSingle(),
     service
-      .from('stream_moderators')
+      .from('live_moderators')
       .select('id')
-      .eq('session_id', session.id)
-      .eq('moderator_id', userId)
+      .eq('host_id', session.provider_id)
+      .eq('user_id', userId)
       .maybeSingle(),
     service
       .from('live_tickets')
@@ -211,6 +219,44 @@ export async function isBannedFromLive(
     console.error('[live/access] ban check failed, allowing', e);
     return false;
   }
+}
+
+/**
+ * A caller's moderator standing with a host: the normalized
+ * permission set from their live_moderators row, or null when
+ * they are not an appointed moderator of this host at all.
+ * Moderators are per host (migration 095), so the row follows
+ * the moderator across all of the host's sessions.
+ */
+export async function getModeratorPerms(
+  service: ServiceClient,
+  hostId: string,
+  userId: string
+): Promise<ModPerms | null> {
+  const { data } = await service
+    .from('live_moderators')
+    .select('perms')
+    .eq('host_id', hostId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (!data) return null;
+  return normalizeModPerms((data as { perms?: unknown }).perms);
+}
+
+/**
+ * One permission check for a moderator of a host. False when the
+ * caller is not a moderator or the row denies the permission.
+ * Routes that act for the host check isHost first and never call
+ * this for her; wave 2's guest actions reuse it for 'guests'.
+ */
+export async function hasModPerm(
+  service: ServiceClient,
+  hostId: string,
+  userId: string,
+  perm: ModPerm
+): Promise<boolean> {
+  const perms = await getModeratorPerms(service, hostId, userId);
+  return perms !== null && perms[perm] === true;
 }
 
 /**

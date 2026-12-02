@@ -229,10 +229,10 @@ export async function GET(req: NextRequest) {
         .eq('status', 'accepted')
         .in('session_id', pageIds),
       service
-        .from('stream_moderators')
-        .select('session_id')
-        .eq('moderator_id', user.id)
-        .in('session_id', pageIds),
+        .from('live_moderators')
+        .select('host_id')
+        .eq('user_id', user.id)
+        .in('host_id', hostIds),
     ]);
 
     const profileById = new Map(
@@ -271,8 +271,8 @@ export async function GET(req: NextRequest) {
     const cohostSessions = new Set(
       (cohosts ?? []).map((c: { session_id: string }) => c.session_id)
     );
-    const moderatorSessions = new Set(
-      (mods ?? []).map((m: { session_id: string }) => m.session_id)
+    const moderatorHosts = new Set(
+      (mods ?? []).map((m: { host_id: string }) => m.host_id)
     );
 
     const rooms = page.map((s) => {
@@ -294,9 +294,9 @@ export async function GET(req: NextRequest) {
         isHost ||
         cohostSessions.has(s.id) ||
         (access === 'fans'
-          ? moderatorSessions.has(s.id) || isSubscriber
+          ? moderatorHosts.has(s.provider_id) || isSubscriber
           : access === 'ticket'
-            ? moderatorSessions.has(s.id) ||
+            ? moderatorHosts.has(s.provider_id) ||
               ticketSessions.has(s.id) ||
               (s.fans_free !== false && isSubscriber)
             : isSubscriber ||

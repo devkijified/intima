@@ -148,10 +148,10 @@ export async function POST(req: NextRequest) {
       if (cohost) allowed = true;
       if (!allowed) {
         const { data: mod } = await supabase
-          .from('stream_moderators')
+          .from('live_moderators')
           .select('id')
-          .eq('session_id', sessionId)
-          .eq('moderator_id', user.id)
+          .eq('host_id', session.provider_id)
+          .eq('user_id', user.id)
           .maybeSingle();
         if (mod) allowed = true;
       }
@@ -184,10 +184,10 @@ export async function POST(req: NextRequest) {
       if (cohost) allowed = true;
       if (!allowed) {
         const { data: mod } = await supabase
-          .from('stream_moderators')
+          .from('live_moderators')
           .select('id')
-          .eq('session_id', sessionId)
-          .eq('moderator_id', user.id)
+          .eq('host_id', session.provider_id)
+          .eq('user_id', user.id)
           .maybeSingle();
         if (mod) allowed = true;
       }

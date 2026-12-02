@@ -57,7 +57,7 @@ export async function GET(req: NextRequest) {
     // Resolve every sender's display in bulk: profiles, VIP tiers,
     // fan levels with this host, and fan badges.
     const senderIds = [...new Set(ordered.map((r) => r.sender_id as string))];
-    const [profs, stats, fanRows, subs] = await Promise.all([
+    const [profs, stats, fanRows, subs, modRows] = await Promise.all([
       service
         .from('profiles')
         .select('id, display_name, full_name, avatar_url')
@@ -73,6 +73,11 @@ export async function GET(req: NextRequest) {
         .select('subscriber_id, status, current_period_end')
         .eq('provider_id', session.provider_id)
         .in('subscriber_id', senderIds),
+      service
+        .from('live_moderators')
+        .select('user_id')
+        .eq('host_id', session.provider_id)
+        .in('user_id', senderIds),
     ]);
 
     const nameById = new Map<string, { name: string; avatar: string | null }>();
@@ -110,6 +115,10 @@ export async function GET(req: NextRequest) {
         fanIds.add(s.subscriber_id);
       }
     }
+    const modIds = new Set<string>();
+    for (const m of (modRows.data ?? []) as { user_id: string }[]) {
+      modIds.add(m.user_id);
+    }
     const messages = ordered.map((r) => {
       const display = nameById.get(r.sender_id as string);
       const fan = fanIds.has(r.sender_id as string);
@@ -122,6 +131,7 @@ export async function GET(req: NextRequest) {
         tier: tierById.get(r.sender_id as string) ?? 1,
         level: fanLevelById.get(r.sender_id as string) ?? (fan ? 10 : 1),
         fan,
+        mod: modIds.has(r.sender_id as string),
         body: r.body as string,
         ts: new Date(r.created_at as string).getTime(),
       };

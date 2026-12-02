@@ -1,5 +1,7 @@
 'use client'
 
+import type { ModPerms } from '@/lib/live/modPerms'
+
 /**
  * The tap-a-message moderation sheet (Phase 1, item 1.5):
  * tapping a name in chat opens this for the host and her
@@ -8,7 +10,11 @@
  * has always used); the page owns the handlers and the local
  * state updates, this sheet only renders the choices. Ban
  * everywhere and the moderator toggle are host-only, matching
- * the route's own rules.
+ * the route's own rules. A moderator caller sees only the
+ * actions their permissions allow (Phase 3, item 3.3): the
+ * perms prop carries their set, and null means the host, who
+ * sees everything. The route enforces the same matrix, so a
+ * hidden button is a courtesy, not the guard.
  */
 export interface ModSheetTarget {
   id: string
@@ -19,6 +25,8 @@ export interface ModSheetTarget {
 interface ModSheetProps {
   target: ModSheetTarget
   isHost: boolean
+  /** The caller's own moderator permissions; null for the host. */
+  perms: ModPerms | null
   targetIsModerator: boolean
   onDelete: () => void
   onMute: () => void
@@ -37,6 +45,7 @@ const dangerClass =
 export function ModSheet({
   target,
   isHost,
+  perms,
   targetIsModerator,
   onDelete,
   onMute,
@@ -46,6 +55,9 @@ export function ModSheet({
   onToggleModerator,
   onClose,
 }: ModSheetProps) {
+  const canDelete = isHost || perms?.delete === true
+  const canMute = isHost || perms?.mute === true
+  const canKick = isHost || perms?.kick === true
   return (
     <div
       className="absolute inset-0 z-30 flex items-end justify-center bg-black/60"
@@ -57,15 +69,17 @@ export function ModSheet({
       >
         <p className="text-center text-sm font-bold text-white">{target.name}</p>
         <div className="mt-4 space-y-2">
-          <button onClick={onDelete} className={rowClass}>
-            Delete this message
-          </button>
-          {target.senderId && (
+          {canDelete && (
+            <button onClick={onDelete} className={rowClass}>
+              Delete this message
+            </button>
+          )}
+          {canMute && target.senderId && (
             <button onClick={onMute} className={rowClass}>
               Mute for this stream
             </button>
           )}
-          {target.senderId && (
+          {canKick && target.senderId && (
             <button onClick={onKick} className={rowClass}>
               Kick from this live
             </button>
