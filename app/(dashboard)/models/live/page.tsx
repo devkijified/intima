@@ -463,19 +463,19 @@ export default function GoLivePage() {
   }
 
   return (
-      <div className="-mx-4 -my-8 min-h-full bg-[#121016] px-4 py-8 pb-28 sm:-mx-6 md:pb-10">
-        <div className="mx-auto max-w-xl rounded-3xl border border-white/10 bg-white p-6 shadow-2xl">
-          <h1 className="flex items-center gap-2 font-display text-2xl font-semibold text-charcoal">
+      <div className="live-theme -mx-4 -my-8 min-h-full bg-live-void px-4 py-8 pb-28 sm:-mx-6 md:pb-10">
+        <div className="live-glass mx-auto max-w-xl rounded-3xl p-6 shadow-2xl">
+          <h1 className="flex items-center gap-2 font-display text-2xl font-semibold text-white">
             <Video className="h-6 w-6 text-primary" /> Go Live
           </h1>
-          <p className="mt-1 text-sm text-neutral-500">
+          <p className="mt-1 text-sm text-white/60">
             Stream to your audience TikTok-style. You decide who gets in: everyone, ticket buyers, or your fans. Viewers can send you gifts.
           </p>
 
           {/* Pre-live preview: check the picture before anyone sees
               it. Nothing streams from here; publishing starts only
               at Go live now, reusing these same tracks. */}
-          <div className="relative mt-6 h-80 w-full overflow-hidden rounded-2xl bg-neutral-900 ring-1 ring-black/20">
+          <div className="relative mt-6 h-80 w-full overflow-hidden rounded-2xl bg-neutral-900 ring-1 ring-white/10">
             <video ref={previewVideoEl} autoPlay playsInline muted className="h-full w-full object-cover" />
             {!previewOn && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-gradient-to-t from-black/60 via-transparent to-black/30 p-6 text-center">
@@ -507,69 +507,69 @@ export default function GoLivePage() {
             )}
           </div>
           {previewError && (
-            <div className="mt-3 flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4">
-              <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-500" />
-              <p className="text-sm text-red-700">{previewError}</p>
+            <div className="mt-3 flex items-start gap-3 rounded-2xl border border-red-500/30 bg-red-500/10 p-4">
+              <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-400" />
+              <p className="text-sm text-red-300">{previewError}</p>
             </div>
           )}
           {micWarning && previewOn && (
-            <div className="mt-3 flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
-              <MicOff className="mt-0.5 h-5 w-5 flex-shrink-0 text-amber-500" />
-              <p className="text-sm text-amber-800">{micWarning}</p>
+            <div className="mt-3 flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
+              <MicOff className="mt-0.5 h-5 w-5 flex-shrink-0 text-amber-400" />
+              <p className="text-sm text-amber-200">{micWarning}</p>
             </div>
           )}
 
           <form onSubmit={handleGoLive} className="mt-6 space-y-5">
             <div>
-              <label className="mb-1 block text-sm font-medium text-charcoal">Stream title</label>
+              <label className="mb-1 block text-sm font-medium text-white">Stream title</label>
               <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Evening chat"
-                maxLength={80} className="w-full rounded-2xl border border-neutral-200 px-4 py-3 text-base outline-none focus:border-primary md:text-sm" />
+                maxLength={80} className="w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm" />
             </div>
             <div>
-              <label className="mb-2 block text-sm font-medium text-charcoal">Access</label>
+              <label className="mb-2 block text-sm font-medium text-white">Access</label>
               <div className="grid grid-cols-3 gap-2">
                 <button type="button" onClick={() => { setAccess('public'); setShowPremiumChecks(false) }}
-                  className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'public' ? 'border-primary bg-primary/5 text-primary' : 'border-neutral-200 text-neutral-500')}>
+                  className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'public' ? 'border-primary bg-primary/20 text-white' : 'border-white/10 text-white/60')}>
                   <span className="flex items-center gap-1.5"><Unlock className="h-4 w-4" /> Public</span>
-                  <span className="text-[11px] font-normal leading-tight text-neutral-400">Free for everyone</span>
+                  <span className="text-[11px] font-normal leading-tight text-white/40">Free for everyone</span>
                 </button>
                 <button type="button" onClick={() => { setAccess('paid'); setShowPremiumChecks(false) }}
-                  className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'paid' ? 'border-gold bg-gold/10 text-charcoal' : 'border-neutral-200 text-neutral-500')}>
+                  className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'paid' ? 'border-gold bg-gold/15 text-gold' : 'border-white/10 text-white/60')}>
                   <span className="flex items-center gap-1.5"><Lock className="h-4 w-4" /> Paid</span>
-                  <span className="text-[11px] font-normal leading-tight text-neutral-400">Ticket price</span>
+                  <span className="text-[11px] font-normal leading-tight text-white/40">Ticket price</span>
                 </button>
                 <button type="button" onClick={choosePremium}
-                  className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'fans' ? 'border-charcoal bg-charcoal text-white' : 'border-neutral-200 text-neutral-500')}>
+                  className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-3 text-sm font-semibold ' + (access === 'fans' ? 'border-white/40 bg-white/10 text-white' : 'border-white/10 text-white/60')}>
                   <span className="flex items-center gap-1.5">
                     <Crown className="h-4 w-4" /> Premium
-                    {premium && !premium.eligible && <Lock className="h-3 w-3 text-neutral-400" />}
+                    {premium && !premium.eligible && <Lock className="h-3 w-3 text-white/40" />}
                   </span>
-                  <span className={'text-[11px] font-normal leading-tight ' + (access === 'fans' ? 'text-white/60' : 'text-neutral-400')}>Fans only</span>
+                  <span className={'text-[11px] font-normal leading-tight ' + (access === 'fans' ? 'text-white/60' : 'text-white/40')}>Fans only</span>
                 </button>
               </div>
               {access === 'fans' && (
-                <p className="mt-2 text-sm text-neutral-400">
+                <p className="mt-2 text-sm text-white/45">
                   Only your fan club subscribers can enter. Everyone else sees the show listed with a Fans Only badge and a join prompt.
                 </p>
               )}
               {showPremiumChecks && premium && !premium.eligible && (
-                <div className="mt-3 rounded-2xl border border-neutral-200 p-4">
-                  <p className="flex items-center gap-2 text-sm font-semibold text-charcoal">
+                <div className="mt-3 rounded-2xl border border-white/10 p-4">
+                  <p className="flex items-center gap-2 text-sm font-semibold text-white">
                     <Crown className="h-4 w-4 text-gold" aria-hidden /> Premium is earned, not given
                     <HelpTip text="Premium unlocks fans only streams. Each line below is a trust mark: a verified ID, enough completed connections, strong ratings, fast replies, few cancellations, and a fan club price set. When every line passes, Premium opens on its own." />
                   </p>
-                  <p className="mt-0.5 text-sm text-neutral-500">
+                  <p className="mt-0.5 text-sm text-white/60">
                     Fans only shows are a reward for a proven track record. Here is where you stand:
                   </p>
                   <ul className="mt-3 space-y-2.5">
                     {premium.checks.map((c) => (
                       <li key={c.key} className="flex items-start gap-2 text-sm">
                         {c.passed
-                          ? <CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                          ? <CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                           : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />}
-                        <span className="flex-1 text-charcoal">
+                        <span className="flex-1 text-white/85">
                           {c.label}
-                          <span className="block text-[11px] text-neutral-400">
+                          <span className="block text-[11px] text-white/40">
                             {c.passed ? c.current : `${c.current} · needs ${c.target}`}
                           </span>
                         </span>
@@ -579,45 +579,45 @@ export default function GoLivePage() {
                 </div>
               )}
               {showPremiumChecks && !premium && (
-                <p className="mt-3 text-sm text-neutral-400">Checking your Premium status...</p>
+                <p className="mt-3 text-sm text-white/45">Checking your Premium status...</p>
               )}
             </div>
             {access === 'paid' && (
               <div>
-                <label className="mb-1 block text-sm font-medium text-charcoal">Join price (₦)</label>
+                <label className="mb-1 block text-sm font-medium text-white">Join price (₦)</label>
                 <input type="number" min={100} step={100} value={price} onChange={(e) => setPrice(e.target.value)}
-                  placeholder="e.g. 2000" className="w-full rounded-2xl border border-neutral-200 px-4 py-3 text-base outline-none focus:border-primary md:text-sm" />
-                <p className="mt-1 text-sm text-neutral-400">Viewers pay once to join. Your fan club subscribers enter free.</p>
+                  placeholder="e.g. 2000" className="w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm" />
+                <p className="mt-1 text-sm text-white/45">Viewers pay once to join. Your fan club subscribers enter free.</p>
               </div>
             )}
             {error && (
-              <div className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4">
-                <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-500" />
-                <p className="text-sm text-red-700">{error}</p>
+              <div className="flex items-start gap-3 rounded-2xl border border-red-500/30 bg-red-500/10 p-4">
+                <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-400" />
+                <p className="text-sm text-red-300">{error}</p>
               </div>
             )}
             <button type="submit" disabled={phase === 'publishing'}
-              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-full bg-red-600 py-3 text-[15px] font-bold text-white shadow-lg shadow-red-600/25 transition-all hover:bg-red-700 active:scale-[0.99] disabled:opacity-50">
+              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-full bg-primary py-3 text-[15px] font-bold text-white shadow-live-glow transition-all hover:bg-primary-dark active:scale-[0.99] disabled:opacity-50">
               <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
               {phase === 'publishing' ? 'Going live...' : 'Go live now'}
             </button>
-            <div className="rounded-2xl border border-neutral-200 p-4">
-              <label className="flex items-center gap-1 text-sm font-medium text-charcoal">
+            <div className="rounded-2xl border border-white/10 p-4">
+              <label className="flex items-center gap-1 text-sm font-medium text-white">
                 Schedule for later
                 <HelpTip text="Announce the stream now and it appears under Upcoming on the live page. When the time comes, open this console and go live as usual. Your followers get a notification the moment you start." />
               </label>
-              <p className="mt-0.5 text-sm text-neutral-400">
+              <p className="mt-0.5 text-sm text-white/45">
                 Same title, access, and price as above, but announced in Upcoming instead of starting now.
               </p>
               <input type="datetime-local" value={schedWhen} onChange={(e) => setSchedWhen(e.target.value)}
-                className="mt-2 w-full rounded-2xl border border-neutral-200 px-4 py-3 text-sm outline-none focus:border-primary" />
+                className="mt-2 w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white outline-none [color-scheme:dark] focus:border-primary" />
               <button type="button" onClick={handleSchedule} disabled={!schedWhen || scheduling}
-                className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-full bg-charcoal py-2.5 text-sm font-bold text-white disabled:opacity-40">
+                className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-full bg-white/10 py-2.5 text-sm font-bold text-white disabled:opacity-40">
                 {scheduling ? 'Scheduling...' : 'Schedule stream'}
               </button>
-              {schedMsg && <p className="mt-2 text-center text-sm text-neutral-500">{schedMsg}</p>}
+              {schedMsg && <p className="mt-2 text-center text-sm text-white/55">{schedMsg}</p>}
             </div>
-            <p className="text-center text-sm text-neutral-400">
+            <p className="text-center text-sm text-white/45">
               {previewOn
                 ? 'Your camera is already on from the preview, so you land in the live room ready to present.'
                 : 'You present from the live room, the same screen your viewers watch. Turn on the preview above to check your picture first, or go live and turn the camera on there.'}

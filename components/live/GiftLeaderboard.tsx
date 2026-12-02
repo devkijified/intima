@@ -5,7 +5,7 @@ import { formatCompactCount } from '@/lib/utils/helpers'
 import { Crown, People, Star } from '@/lib/icons'
 import { CoinPrice } from './CoinPrice'
 
-interface LeaderRow {
+export interface LeaderRow {
   userId: string
   name: string
   coins: number
@@ -19,7 +19,7 @@ interface LeaderRow {
  * itself). Loaded on mount and refreshed on a slow poll; the
  * topicKey keeps the three board instances on their own cadence
  * bookkeeping, as it did for their realtime channels before. */
-function useGiftLeaders(sessionId: string, topicKey: string) {
+export function useGiftLeaders(sessionId: string, topicKey: string) {
   const [rows, setRows] = useState<LeaderRow[]>([])
 
   useEffect(() => {

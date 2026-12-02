@@ -92,17 +92,17 @@ export function GiftMenuEditor() {
   }
 
   return (
-    <div className="mt-6 rounded-3xl border border-neutral-200/80 bg-white p-6 shadow-sm">
-      <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-charcoal">
+    <div className="live-glass mt-6 rounded-3xl p-6 shadow-sm">
+      <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-white">
         <Gift className="h-5 w-5 text-primary" aria-hidden /> Your gift menu
         <HelpTip text="Pin a short reaction to any gift: what you will do on camera when it lands. Viewers see your menu inside the gift panel, and a gift with a promise attached gets sent far more than a bare emoji." />
       </h2>
-      <p className="mt-1 text-sm text-neutral-500">
+      <p className="mt-1 text-sm text-white/60">
         Tell viewers what each gift gets from you on camera. A gift with a promise attached gets sent
         far more than a bare emoji. Leave a line empty to unpin that gift.
       </p>
       {loading ? (
-        <p className="mt-4 text-sm text-neutral-400">Loading gifts...</p>
+        <p className="mt-4 text-sm text-white/45">Loading gifts...</p>
       ) : (
         <>
           <div className="mt-4 space-y-2.5">
@@ -110,8 +110,8 @@ export function GiftMenuEditor() {
               <div key={g.id} className="flex items-center gap-3">
                 <span className="flex w-8 shrink-0 justify-center"><GiftObjectIcon giftId={g.id} size={28} /></span>
                 <span className="hidden w-28 shrink-0 sm:block">
-                  <span className="block truncate text-sm font-medium text-charcoal">{g.name}</span>
-                  <CoinPrice coins={g.coin_cost} className="block text-sm text-neutral-500" twinClassName="ml-1 text-neutral-400" />
+                  <span className="block truncate text-sm font-medium text-white">{g.name}</span>
+                  <CoinPrice coins={g.coin_cost} className="block text-sm text-white/60" twinClassName="ml-1 text-white/40" />
                 </span>
                 <input
                   value={drafts[g.id] ?? ''}
@@ -119,17 +119,17 @@ export function GiftMenuEditor() {
                   placeholder="e.g. I blow you a kiss"
                   maxLength={60}
                   aria-label={`Your reaction for ${g.name}`}
-                  className="min-h-[44px] min-w-0 flex-1 rounded-2xl border border-neutral-200 px-4 py-2.5 text-base outline-none focus:border-primary md:text-sm"
+                  className="min-h-[44px] min-w-0 flex-1 rounded-2xl border border-white/10 bg-white/5 px-4 py-2.5 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
                 />
               </div>
             ))}
           </div>
-          {error && <p className="mt-3 text-sm font-medium text-red-600">{error}</p>}
-          {msg && <p className="mt-3 text-sm font-medium text-emerald-600">{msg}</p>}
+          {error && <p className="mt-3 text-sm font-medium text-red-400">{error}</p>}
+          {msg && <p className="mt-3 text-sm font-medium text-emerald-400">{msg}</p>}
           <button
             onClick={save}
             disabled={saving}
-            className="mt-4 flex min-h-[44px] w-full items-center justify-center rounded-full bg-charcoal py-2.5 text-sm font-bold text-white disabled:opacity-40"
+            className="mt-4 flex min-h-[44px] w-full items-center justify-center rounded-full bg-primary py-2.5 text-sm font-bold text-white shadow-live-glow disabled:opacity-40"
           >
             {saving ? 'Saving...' : 'Save gift menu'}
           </button>

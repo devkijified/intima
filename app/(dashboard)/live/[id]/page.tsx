@@ -2,13 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RequestConnectionModal } from '@/components/connections/RequestConnectionModal'
-import { GiftLeaderboard, LeaderboardList, LeaderboardPill } from '@/components/live/GiftLeaderboard'
+import { GiftLeaderboard } from '@/components/live/GiftLeaderboard'
+import { TopBar } from '@/components/live/room/TopBar'
+import { CompanionSheet } from '@/components/live/room/CompanionSheet'
+import { AudienceSheet } from '@/components/live/room/AudienceSheet'
+import { ChatFeed, ChatFeedRow } from '@/components/live/room/ChatFeed'
+import { BottomBar } from '@/components/live/room/BottomBar'
+import { StageVideo } from '@/components/live/room/StageVideo'
+import { useFollow } from '@/components/live/room/useFollow'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
 import { isPreviewIdentity, countRealIdentities } from '@/lib/live/preview'
 import { AWAY_GRACE_SECONDS, pronounsForGender, formatCountdown } from '@/lib/live/hostAway'
 import { Tooltip, HelpTip } from '@/components/ui/Tooltip'
 import { useDock } from '@/components/dock/FloatingDock'
-import { FanBadge } from '@/components/social/FanBadge'
 import { GiftFxLayer, type GiftFxHandle } from '@/components/live/GiftFx'
 import { GiftPanel, type GiftSendResult } from '@/components/live/GiftPanel'
 import GiftObjectIcon from '@/components/live/GiftObjectIcon'
@@ -22,7 +28,7 @@ import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
 import { LIVE_COPY } from '@/lib/live/copy'
 import { useLiveRoom, ReconnectLoop, noteStageGesture, soundRemembered, stageGestureSeen } from '@/lib/live/useLiveRoom'
 import { takeHandoffTracks } from '@/lib/live/mediaHandoff'
-import { ChevronUp, Crown, Eye, Gift, Heart, Lock, Radio, Send, Settings, ShareForward, X,
+import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Lock, Radio, Send, Settings, ShareForward, X,
   PictureInPicture2, Smartphone, Smile, Mic, MicOff, RefreshCw, Video, Volume2, XCircle } from '@/lib/icons'
 import EmojiPicker from '@/components/chat/EmojiPicker'
 import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
@@ -70,6 +76,8 @@ interface ChatMsg {
   mine: boolean
   senderId?: string
   level?: number
+  /** VIP gift tier 1..5 from the chat packet (display only). */
+  vipTier?: number
   gift?: boolean
 }
 
@@ -267,6 +275,37 @@ export default function StreamRoomPage() {
   const [pinnedText, setPinnedText] = useState<string | null>(null)
   const [isModerator, setIsModerator] = useState(false)
   const [panelOpen, setPanelOpen] = useState(false)
+  // Phase 1 shell: the companion sheet behind the host chip, the
+  // viewer's More sheet (report, quality, sound), a dismissed pin
+  // the viewer can hide, and the viewer-side sound mute, which
+  // only ever touches the parked remote audio elements.
+  const [companionOpen, setCompanionOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [reportState, setReportState] = useState<'idle' | 'sending' | 'sent'>('idle')
+  const [pinSeen, setPinSeen] = useState<string | null>(null)
+  const [soundMuted, setSoundMuted] = useState(false)
+  const soundMutedRef = useRef(false)
+  const { following, followerCount, toggleFollow } = useFollow(hostId, myId)
+  const applySoundMute = useCallback(() => {
+    const box = audioBoxRef.current
+    if (!box) return
+    box.querySelectorAll('audio, video').forEach((el) => {
+      ;(el as HTMLMediaElement).muted = soundMutedRef.current
+    })
+  }, [audioBoxRef])
+  const toggleSoundMute = useCallback(() => {
+    soundMutedRef.current = !soundMutedRef.current
+    setSoundMuted(soundMutedRef.current)
+    applySoundMute()
+  }, [applySoundMute])
+  const reportLive = useCallback(async () => {
+    if (!myId || reportState !== 'idle') return
+    setReportState('sending')
+    const { error } = await supabase
+      .from('live_reports')
+      .insert({ session_id: id, reporter_id: myId, reason: 'other' })
+    setReportState(error ? 'idle' : 'sent')
+  }, [id, myId, reportState, supabase])
   const [pinDraft, setPinDraft] = useState('')
   const [pinEditing, setPinEditing] = useState(false)
   const [slowSel, setSlowSel] = useState(0)
@@ -421,11 +460,11 @@ export default function StreamRoomPage() {
           .select('level')
           .eq('user_id', uid)
           .maybeSingle()
-        gold = (((st as { level?: number } | null)?.level ?? 1) >= 5)
+        gold = (((st as { level?: number } | null)?.level ?? 1) >= 4)
       }
       const key = `${uid}-${Date.now()}`
       setJoins((prev) => [...prev.slice(-2), { key, name: p.name, avatar: p.avatar, gold }])
-      window.setTimeout(() => setJoins((prev) => prev.filter((j) => j.key !== key)), 4200)
+      window.setTimeout(() => setJoins((prev) => prev.filter((j) => j.key !== key)), 3000)
     },
     [profileFor, supabase]
   )
@@ -623,6 +662,7 @@ export default function StreamRoomPage() {
             mine: false,
             senderId: sid,
             level: typeof parsed.level === 'number' ? parsed.level : undefined,
+            vipTier: typeof parsed.tier === 'number' ? parsed.tier : undefined,
           })
         }
       } catch {
@@ -637,7 +677,7 @@ export default function StreamRoomPage() {
       id: ++heartIdRef.current,
       x: 8 + Math.random() * 72,
     }))
-    setHearts((prev) => [...prev.slice(-24), ...fresh])
+    setHearts((prev) => [...prev, ...fresh].slice(-24))
     window.setTimeout(() => {
       setHearts((prev) => prev.filter((h) => !fresh.some((f) => f.id === h.id)))
     }, 1400)
@@ -688,6 +728,29 @@ export default function StreamRoomPage() {
     },
     [addHearts, flushLikes]
   )
+
+  // Tap-and-hold on a heart button: hearts keep spawning while
+  // held (one tapLike every 150ms, so holds feed the same
+  // once-per-second flush as taps; there is no second like path).
+  const likeHoldRef = useRef<number | null>(null)
+  const stopLikeHold = useCallback(() => {
+    if (likeHoldRef.current !== null) {
+      window.clearInterval(likeHoldRef.current)
+      likeHoldRef.current = null
+    }
+  }, [])
+  const startLikeHold = useCallback(() => {
+    stopLikeHold()
+    likeHoldRef.current = window.setInterval(() => tapLike(1), 150)
+  }, [stopLikeHold, tapLike])
+  useEffect(() => stopLikeHold, [stopLikeHold])
+  const likeHoldProps = {
+    onPointerDown: startLikeHold,
+    onPointerUp: stopLikeHold,
+    onPointerLeave: stopLikeHold,
+    onPointerCancel: stopLikeHold,
+    onContextMenu: (e: React.SyntheticEvent) => e.preventDefault(),
+  }
 
   // Discovery rail (desktop): other rooms live right now, refreshed
   // every 30 seconds so the rail never points at a dead stream.
@@ -913,7 +976,12 @@ export default function StreamRoomPage() {
       room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
         attachRemoteVideo(track, participant?.identity)
         noteHostVideoPub(track, pub, participant?.identity)
-        if (track.kind === Track.Kind.Audio) attachAudio(track)
+        if (track.kind === Track.Kind.Audio) {
+          attachAudio(track)
+          // A track that arrives while the viewer has muted the
+          // companion's sound starts muted too.
+          if (soundMutedRef.current) applySoundMute()
+        }
         if (participant && participant.identity === hostIdRef.current && track.kind === Track.Kind.Video) {
           setHostAway(null)
         }
@@ -999,7 +1067,7 @@ export default function StreamRoomPage() {
         ensureReconnectLoop().start()
       })
     },
-    [attachRemoteVideo, noteHostVideoPub, detachTile, syncAudience, pushJoin, handleDataPacket, attachAudio, detachAudio, setAudioBlocked, ensureReconnectLoop]
+    [attachRemoteVideo, noteHostVideoPub, detachTile, syncAudience, pushJoin, handleDataPacket, attachAudio, detachAudio, setAudioBlocked, ensureReconnectLoop, applySoundMute]
   )
 
   // Attach everything already published when a connection lands:
@@ -1313,7 +1381,7 @@ export default function StreamRoomPage() {
         const hRes = await fetch(`/api/live/chat/history?sessionId=${encodeURIComponent(id)}`)
         if (hRes.ok) {
           const hj = (await hRes.json()) as {
-            messages?: { id: string; uid: string; name?: string; body?: string; level?: number }[]
+            messages?: { id: string; uid: string; name?: string; body?: string; level?: number; tier?: number }[]
           }
           if (!cancelled && Array.isArray(hj.messages)) {
             const seeded: ChatMsg[] = hj.messages.map((m) => ({
@@ -1323,6 +1391,7 @@ export default function StreamRoomPage() {
               mine: m.uid === user.id,
               senderId: m.uid,
               level: typeof m.level === 'number' ? m.level : undefined,
+              vipTier: typeof m.tier === 'number' ? m.tier : undefined,
             }))
             setMessages((prev) => {
               const seen = new Set(prev.map((p) => p.id))
@@ -1522,7 +1591,7 @@ export default function StreamRoomPage() {
       })
       const j = (await res.json().catch(() => ({}))) as {
         error?: string
-        message?: { id: string; uid: string; name: string; body: string; level?: number }
+        message?: { id: string; uid: string; name: string; body: string; level?: number; tier?: number }
       }
       if (!res.ok) {
         showChatError(j.error || 'Message could not be sent')
@@ -1537,6 +1606,7 @@ export default function StreamRoomPage() {
           mine: true,
           senderId: j.message.uid,
           level: typeof j.message.level === 'number' ? j.message.level : undefined,
+          vipTier: typeof j.message.tier === 'number' ? j.message.tier : undefined,
         })
       }
       setDraft('')
@@ -2060,7 +2130,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'loading') {
     return (
-      <div className="flex h-dvh items-center justify-center bg-charcoal">
+      <div className="live-theme flex h-dvh items-center justify-center">
         <div className="text-center">
           <div className="mx-auto h-10 w-10 animate-spin rounded-full border-2 border-white/20 border-t-white" />
           <p className="mt-4 text-sm text-white/60">Joining stream…</p>
@@ -2071,7 +2141,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'unauthorized' || phase === 'ended') {
     return (
-      <div className="flex h-dvh items-center justify-center bg-charcoal px-6">
+      <div className="live-theme flex h-dvh items-center justify-center px-6">
         <div className="text-center">
           <Radio className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">Stream ended</h1>
@@ -2089,7 +2159,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'elsewhere') {
     return (
-      <div className="flex h-dvh items-center justify-center bg-charcoal px-6">
+      <div className="live-theme flex h-dvh items-center justify-center px-6">
         <div className="w-full max-w-sm text-center">
           <Smartphone className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">
@@ -2116,7 +2186,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'hostelsewhere') {
     return (
-      <div className="flex h-dvh items-center justify-center bg-charcoal px-6">
+      <div className="live-theme flex h-dvh items-center justify-center px-6">
         <div className="w-full max-w-sm text-center">
           <Smartphone className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">
@@ -2138,7 +2208,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'notice') {
     return (
-      <div className="flex h-dvh items-center justify-center bg-charcoal px-6">
+      <div className="live-theme flex h-dvh items-center justify-center px-6">
         <div className="w-full max-w-sm text-center">
           <Radio className="mx-auto h-12 w-12 text-white/25" />
           <p className="mt-4 text-base font-semibold text-white">{noticeText}</p>
@@ -2156,7 +2226,7 @@ export default function StreamRoomPage() {
   if (phase === 'paid') {
     return (
       <>
-      <div className="relative flex h-dvh items-center justify-center overflow-hidden bg-charcoal px-6">
+      <div className="live-theme relative flex h-dvh items-center justify-center overflow-hidden px-6">
         {stream?.provider?.avatar_url && (
           <img
             src={stream.provider.avatar_url}
@@ -2165,23 +2235,23 @@ export default function StreamRoomPage() {
             draggable={false}
           />
         )}
-        <div className="relative w-full max-w-sm rounded-3xl bg-white p-6 text-center">
-          <Lock className="mx-auto h-10 w-10 text-gold" />
-          <h2 className="mt-3 font-display text-xl font-semibold text-charcoal">Paid stream</h2>
-          <p className="mt-1 text-sm text-neutral-500">
+        <div className="live-glass relative w-full max-w-sm rounded-3xl p-6 text-center">
+          <Lock className="mx-auto h-10 w-10 text-champagne" />
+          <h2 className="mt-3 font-display text-xl font-semibold text-white">Paid stream</h2>
+          <p className="mt-1 text-sm text-white/65">
             {stream?.provider?.display_name} set a join fee for this stream.
           </p>
-          <p className="mt-3 text-3xl font-bold text-charcoal">₦{paidPrice.toLocaleString()}</p>
+          <p className="mt-3 text-3xl font-bold text-white">₦{paidPrice.toLocaleString()}</p>
           <button
             onClick={() => setShowConnectModal(true)}
             className="mt-4 w-full rounded-full bg-gold py-3 text-sm font-bold text-charcoal hover:bg-gold/90"
           >
             Connect to join
           </button>
-          <p className="mt-2 text-sm text-neutral-400">
+          <p className="mt-2 text-sm text-white/45">
             Connecting unlocks chat, calls, and this stream.
           </p>
-          <Link href="/live" className="mt-4 inline-block text-sm font-medium text-primary">
+          <Link href="/live" className="mt-4 inline-block text-sm font-medium text-champagne">
             Back to live
           </Link>
         </div>
@@ -2204,7 +2274,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'fansonly') {
     return (
-      <div className="relative flex h-dvh items-center justify-center overflow-hidden bg-charcoal px-6">
+      <div className="live-theme relative flex h-dvh items-center justify-center overflow-hidden px-6">
         {stream?.provider?.avatar_url && (
           <img
             src={stream.provider.avatar_url}
@@ -2213,13 +2283,13 @@ export default function StreamRoomPage() {
             draggable={false}
           />
         )}
-        <div className="relative w-full max-w-sm rounded-3xl bg-white p-6 text-center">
-          <Crown className="mx-auto h-10 w-10 text-gold" />
-          <h2 className="mt-3 font-display text-xl font-semibold text-charcoal">Fans only</h2>
-          <p className="mt-1 text-sm text-neutral-500">
+        <div className="live-glass relative w-full max-w-sm rounded-3xl p-6 text-center">
+          <Crown className="mx-auto h-10 w-10 text-champagne" />
+          <h2 className="mt-3 font-display text-xl font-semibold text-white">Fans only</h2>
+          <p className="mt-1 text-sm text-white/65">
             {stream?.provider?.display_name ?? 'This companion'} is holding this show for her fan club members.
           </p>
-          <p className="mt-2 text-sm text-neutral-500">
+          <p className="mt-2 text-sm text-white/65">
             Join her fan club and you are in, for this show and every Premium show she runs.
           </p>
           {stream?.provider_id && (
@@ -2230,7 +2300,7 @@ export default function StreamRoomPage() {
               Join her fan club
             </Link>
           )}
-          <Link href="/live" className="mt-4 inline-block text-sm font-medium text-primary">
+          <Link href="/live" className="mt-4 inline-block text-sm font-medium text-champagne">
             Back to live
           </Link>
         </div>
@@ -2260,9 +2330,9 @@ export default function StreamRoomPage() {
     !!pkBattle && !!pkBattle.opponent && pkBattle.winnerSessionId === pkBattle.opponent.sessionId
 
   return (
-    <div className="fixed inset-0 z-[70] flex w-full bg-black lg:relative lg:mx-auto lg:h-[calc(100dvh-5rem)] lg:max-w-none">
+    <div className="live-theme fixed inset-0 z-[70] flex w-full bg-live-void lg:relative lg:mx-auto lg:h-[calc(100dvh-5rem)] lg:max-w-none">
       {/* Discovery rail: other rooms live now (desktop theatre) */}
-      <aside className="hidden w-[264px] shrink-0 flex-col border-r border-white/10 bg-[#0B0B0F] lg:flex">
+      <aside className="hidden w-[264px] shrink-0 flex-col border-r border-white/10 bg-live-void lg:flex">
         <p className="px-4 pb-2 pt-4 text-[11px] font-bold uppercase tracking-widest text-white/50">
           Live now
         </p>
@@ -2297,110 +2367,98 @@ export default function StreamRoomPage() {
 
       {/* Centre column: the stage, with the gift bar under it */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <div
-          ref={stageRef}
-          className="relative min-w-0 flex-1 overflow-hidden [touch-action:manipulation]"
-          onPointerDown={() => {
-            // First touch on the stage is the gesture the browser
-            // wants before sound: remember it and try to unlock
-            // audio with it, so hearing the host takes no extra tap.
-            noteStageGesture()
-            const room = roomRef.current
-            if (room) void unlockAudio(room)
-          }}
-        >
-      {/* Video layer */}
-      <video
-        ref={videoRef}
-        autoPlay
-        playsInline
-        muted={false}
-        onClick={handleVideoTap}
-        className="absolute inset-0 h-full w-full cursor-pointer object-cover"
-      />
-      {/* Remote audio elements live here (hidden): the sound of
-          the room, attached per track by the audio plumbing. */}
-      <div ref={audioBoxRef} aria-hidden className="hidden" />
-      {/* Readability gradients */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/60 to-transparent" />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+      <StageVideo
+        stageRef={stageRef}
+        videoRef={videoRef}
+        audioBoxRef={audioBoxRef}
+        tilesRef={tilesRef}
+        onStagePointerDown={() => {
+          // First touch on the stage is the gesture the browser
+          // wants before sound: remember it and try to unlock
+          // audio with it, so hearing the host takes no extra tap.
+          noteStageGesture()
+          const room = roomRef.current
+          if (room) void unlockAudio(room)
+        }}
+        onVideoClick={handleVideoTap}
+        away={
+          hostAway && !isHostMe
+            ? {
+                avatarUrl: stream?.provider?.avatar_url ?? null,
+                hostName,
+                title:
+                  hostAway === 'away'
+                    ? `${hostName} stepped away`
+                    : `${hostName} turned ${pro ? pro.possessiveMid : 'their'} camera off`,
+                body:
+                  hostAway === 'away'
+                    ? `${awaySubj} will be back shortly. Hang tight, the stream is still live.`
+                    : pro
+                      ? `The stream is still live. ${pro.possessive} camera should be back any moment.`
+                      : 'The stream is still live. The camera should be back any moment.',
+                countdown:
+                  hostAway === 'away' && awayEndsAt !== null
+                    ? formatCountdown((awayEndsAt - Date.now()) / 1000)
+                    : null,
+                countdownNote: hostAway === 'away' ? `If ${hostName} is not back by then, this live ends.` : null,
+                showDots: hostAway !== 'away',
+              }
+            : null
+        }
+      >
 
-      {/* Host away state: TikTok tells viewers the companion stepped
-          away instead of leaving a frozen or black stage. */}
-      {hostAway && !isHostMe && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/60 px-8 text-center backdrop-blur-[2px]">
-          {stream?.provider?.avatar_url ? (
-            <img src={stream.provider.avatar_url} alt={hostName} className="h-20 w-20 rounded-full object-cover ring-2 ring-gold/70" draggable={false} />
-          ) : (
-            <div className="flex h-20 w-20 items-center justify-center rounded-full bg-primary text-2xl font-bold text-white ring-2 ring-gold/70">
-              {hostName[0]?.toUpperCase() ?? 'H'}
-            </div>
-          )}
-          <p className="mt-4 text-base font-bold text-white">
-            {hostAway === 'away' ? `${hostName} stepped away` : `${hostName} turned ${pro ? pro.possessiveMid : 'their'} camera off`}
-          </p>
-          <p className="mt-1 max-w-[260px] text-sm leading-relaxed text-white/70">
-            {hostAway === 'away'
-              ? `${awaySubj} will be back shortly. Hang tight, the stream is still live.`
-              : pro
-                ? `The stream is still live. ${pro.possessive} camera should be back any moment.`
-                : 'The stream is still live. The camera should be back any moment.'}
-          </p>
-          {hostAway === 'away' ? (
-            awayEndsAt !== null && (
-              <>
-                <p className="mt-4 text-3xl font-semibold tabular-nums text-white">{formatCountdown((awayEndsAt - Date.now()) / 1000)}</p>
-                <p className="mt-1.5 max-w-[260px] text-sm text-white/60">If {hostName} is not back by then, this live ends.</p>
-              </>
-            )
-          ) : (
-            <div className="mt-4 flex items-center gap-1.5" aria-hidden>
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-gold" />
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-gold [animation-delay:200ms]" />
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-gold [animation-delay:400ms]" />
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Top-left: one host chip. The LIVE tag rides inside it and
-          the watching count lives in the people pill below, so the
-          header stays a single uncluttered row at phone width. */}
-      <div className="absolute left-3 top-0 pt-[max(env(safe-area-inset-top),12px)] lg:hidden">
-        <div className="flex items-center gap-2 rounded-full bg-black/50 py-1 pl-1 pr-2 backdrop-blur-sm">
-          {stream?.provider?.avatar_url ? (
-            <img
-              src={stream.provider.avatar_url}
-              alt={hostName}
-              className="h-8 w-8 rounded-full object-cover"
-              draggable={false}
-            />
-          ) : (
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary font-bold text-white">
-              {hostName[0]?.toUpperCase() ?? 'H'}
-            </div>
-          )}
-          <span className="max-w-[128px] truncate text-sm font-semibold text-white">{hostName}</span>
-          <span className="flex items-center gap-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-white">
-            <span className="h-1 w-1 animate-pulse rounded-full bg-white" /> LIVE
-          </span>
-        </div>
-      </div>
-
-      {/* Audience pill: people icon + watching count + top gifter,
-          under the host chip. The full lists open in the sheet. */}
-      <div className="absolute left-3 top-[calc(max(env(safe-area-inset-top),12px)+44px)] z-20 lg:hidden">
-        <LeaderboardPill
-          sessionId={id}
-          viewerCount={viewerCount}
-          onOpen={() => { setAudienceTab('gifters'); setAudienceOpen(true) }}
-        />
-      </div>
-
-      {/* PK score bar + pinned message, stacked under the top bar */}
-      {(pkBattle || pinnedText) && (
-        <div className="absolute inset-x-3 top-[5.75rem] z-10 flex flex-col items-start gap-1.5">
-          {pkBattle && pkBattle.status === 'active' && (
+      <TopBar
+        sessionId={id}
+        hostId={hostId}
+        myId={myId}
+        hostName={hostName}
+        hostAvatar={stream?.provider?.avatar_url ?? null}
+        viewerCount={viewerCount}
+        following={following}
+        onToggleFollow={toggleFollow}
+        onOpenCompanion={() => setCompanionOpen(true)}
+        onOpenAudience={() => {
+          setAudienceTab('gifters')
+          setAudienceOpen(true)
+        }}
+        onOpenPanel={() => setPanelOpen(true)}
+        pipButton={
+          <>
+            {!isHostMe && (
+              <Tooltip label="Minimize player" side="bottom">
+                <button
+                  onClick={() => {
+                    dock.showLive({
+                      sessionId: id,
+                      title: stream?.title ?? 'Live stream',
+                      hostName,
+                    })
+                    router.push('/live')
+                  }}
+                  aria-label="Minimize player"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
+                >
+                  <PictureInPicture2 className="h-4 w-4" />
+                </button>
+              </Tooltip>
+            )}
+            {isHostMe && pipSupported && (
+              <Tooltip label={pipActive ? 'Exit picture in picture' : 'Picture in picture'} side="bottom">
+                <button
+                  onClick={togglePip}
+                  aria-label={pipActive ? 'Exit picture in picture' : 'Picture in picture'}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-sm active:scale-95 ${
+                    pipActive ? 'bg-primary text-white' : 'bg-black/50 text-white'
+                  }`}
+                >
+                  <PictureInPicture2 className="h-4 w-4" />
+                </button>
+              </Tooltip>
+            )}
+          </>
+        }
+        matchSlot={
+          pkBattle && pkBattle.status === 'active' ? (
             <div className="flex w-full items-center justify-between gap-2 rounded-2xl bg-black/60 px-3 py-2 backdrop-blur-sm">
               <span className="text-sm font-bold text-white">
                 PK · You <span className="text-gold">{pkMine.toLocaleString()}</span>
@@ -2417,8 +2475,7 @@ export default function StreamRoomPage() {
                 <span className="text-sm font-bold text-white">{pkTheirs.toLocaleString()}</span>
               )}
             </div>
-          )}
-          {pkBattle && pkBattle.status === 'finished' && (
+          ) : pkBattle && pkBattle.status === 'finished' ? (
             <div className="w-full rounded-2xl bg-gold px-3 py-2 text-center text-sm font-bold text-charcoal">
               {pkIWon
                 ? 'You won the PK battle!'
@@ -2426,17 +2483,23 @@ export default function StreamRoomPage() {
                   ? `${pkBattle.opponent?.hostName ?? 'Your opponent'} won the PK battle`
                   : 'The PK battle ended in a tie'}
             </div>
-          )}
-          {pinnedText && (
-            <p className="max-w-full truncate rounded-full bg-gold/90 px-3 py-1.5 text-sm font-semibold text-charcoal">
-              Pinned: {pinnedText}
-            </p>
-          )}
-        </div>
-      )}
-
-      {/* Co-host tiles: extra publishers render here, host stays on stage */}
-      <div ref={tilesRef} className="absolute right-3 top-24 z-10 flex flex-col gap-2" />
+          ) : null
+        }
+        pinSlot={
+          pinnedText && pinSeen !== pinnedText ? (
+            <div className="flex max-w-full items-center gap-1 rounded-full bg-gold/90 py-1.5 pl-3 pr-1.5">
+              <p className="truncate text-sm font-semibold text-charcoal">Pinned: {pinnedText}</p>
+              <button
+                onClick={() => setPinSeen(pinnedText)}
+                aria-label="Hide pinned message"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-charcoal/15 text-charcoal active:scale-95"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null
+        }
+      />
 
       {/* Connection banner: one slim line at the top of the stage
           for the state of this screen's own connection. A failed
@@ -2556,141 +2619,144 @@ export default function StreamRoomPage() {
         </div>
       )}
 
-      {/* Top-right: PiP + share + close */}
-      <div className="absolute right-3 top-[max(env(safe-area-inset-top),12px)] flex items-center gap-1.5">
-        <Tooltip label="Stream controls" side="bottom">
-          <button
-            onClick={() => setPanelOpen(true)}
-            aria-label="Stream controls"
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-        </Tooltip>
-        {!isHostMe && (
-          <Tooltip label="Minimize player" side="bottom">
+      {/* Right rail: gift, like, share, more. Pinned to the stage
+          edge, never in a scroll row, every target 44px or more.
+          The host gets no rail: her dock carries her actions. */}
+      {!isHostMe && (
+        <div className="absolute bottom-28 right-3 z-20 flex flex-col items-center gap-3 lg:hidden">
+          <Tooltip label="Send a gift">
             <button
-              onClick={() => {
-                dock.showLive({
-                  sessionId: id,
-                  title: stream?.title ?? 'Live stream',
-                  hostName,
-                })
-                router.push('/live')
-              }}
-              aria-label="Minimize player"
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
+              onClick={() => openGiftPanel('gifts')}
+              aria-label="Send a gift"
+              className="flex h-12 w-12 items-center justify-center rounded-full bg-primary text-white shadow-live-glow active:scale-95"
             >
-              <PictureInPicture2 className="h-4 w-4" />
+              <Gift className="h-5 w-5" />
             </button>
           </Tooltip>
-        )}
-        {isHostMe && pipSupported && (
-          <Tooltip label={pipActive ? 'Exit picture in picture' : 'Picture in picture'} side="bottom">
+          <div className="flex flex-col items-center gap-1">
+            <Tooltip label="Like (hold for more)">
+              <button
+                {...likeHoldProps}
+                onClick={() => tapLike(4)}
+                aria-label="Like"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
+              >
+                <Heart className="h-5 w-5" />
+              </button>
+            </Tooltip>
+            {likes > 0 && (
+              <span className="rounded-full bg-black/50 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
+                {formatCompactCount(likes)}
+              </span>
+            )}
+          </div>
+          <Tooltip label="Share stream">
             <button
-              onClick={togglePip}
-              aria-label={pipActive ? 'Exit picture in picture' : 'Picture in picture'}
-              className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-sm active:scale-95 ${
-                pipActive ? 'bg-primary text-white' : 'bg-black/50 text-white'
-              }`}
+              onClick={share}
+              aria-label="Share stream"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
             >
-              <PictureInPicture2 className="h-4 w-4" />
+              <ShareForward className="h-5 w-5" />
             </button>
           </Tooltip>
-        )}
-        <Tooltip label="Share stream" side="bottom">
-          <button
-            onClick={share}
-            aria-label="Share stream"
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
-          >
-            <ShareForward className="h-5 w-5" />
-          </button>
-        </Tooltip>
-        <Tooltip label="Close stream" side="bottom" align="end">
-          <Link
-            href="/live"
-            aria-label="Close stream"
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
-          >
-            <X className="h-4 w-4" />
-          </Link>
-        </Tooltip>
-      </div>
+          <Tooltip label="More">
+            <button
+              onClick={() => setMoreOpen(true)}
+              aria-label="More options"
+              className="flex h-11 w-11 flex-col items-center justify-center gap-[3px] rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
+            >
+              <span className="h-1 w-1 rounded-full bg-white" aria-hidden />
+              <span className="h-1 w-1 rounded-full bg-white" aria-hidden />
+              <span className="h-1 w-1 rounded-full bg-white" aria-hidden />
+            </button>
+          </Tooltip>
+        </div>
+      )}
 
-      {/* Audience sheet: top gifters + watching now, behind the
-          people pill at the top of the stage. */}
-      {audienceOpen && (
-        <div className="absolute inset-0 z-40 flex items-end justify-center bg-black/60" onPointerDown={() => setAudienceOpen(false)}>
+      {/* More sheet: report this live, video quality, and the
+          companion sound mute. There was no report entry point in
+          the room before this sheet. */}
+      {moreOpen && (
+        <div className="absolute inset-0 z-40 flex items-end justify-center bg-black/60" onClick={() => setMoreOpen(false)}>
           <div
-            ref={audienceSheetRef}
-            onPointerDown={(e) => e.stopPropagation()}
-            className="flex max-h-[72%] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-[#17171d] pb-[max(1rem,env(safe-area-inset-bottom))]"
+            className="w-full max-w-md rounded-t-3xl border-t border-white/10 bg-live-surface p-5 pb-[max(2rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
           >
-            <div {...audienceHandleProps} className="shrink-0 cursor-grab touch-none px-4 pt-2.5">
-              <div className="mx-auto h-1 w-10 rounded-full bg-white/20" aria-hidden />
-              <div className="mt-2.5 flex items-center justify-between">
-                <p className="text-sm font-bold text-white">In this live</p>
-                <button
-                  onClick={() => setAudienceOpen(false)}
-                  aria-label="Close audience list"
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white active:scale-95"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="mt-3 flex gap-2 pb-3">
-                <button
-                  onClick={() => setAudienceTab('gifters')}
-                  className={`rounded-full px-3.5 py-1.5 text-sm font-bold ${audienceTab === 'gifters' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
-                >
-                  Top gifters
-                </button>
-                <button
-                  onClick={() => setAudienceTab('viewers')}
-                  className={`rounded-full px-3.5 py-1.5 text-sm font-bold ${audienceTab === 'viewers' ? 'bg-gold text-charcoal' : 'bg-white/10 text-white/70'}`}
-                >
-                  Watching ({formatCompactCount(Math.max(viewerCount, audience.length))})
-                </button>
-              </div>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2">
-              {audienceTab === 'gifters' ? (
-                <LeaderboardList sessionId={id} />
-              ) : audience.length === 0 ? (
-                <p className="px-2 py-6 text-center text-sm text-white/50">Just the host so far. Share the stream to bring people in.</p>
-              ) : (
-                <div className="space-y-1">
-                  {audience.map((p) => (
-                    <div key={p.id} className="flex items-center gap-2.5 rounded-2xl px-3 py-2">
-                      {p.avatar ? (
-                        <img src={p.avatar} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" draggable={false} />
-                      ) : (
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-bold text-white">
-                          {p.name[0]?.toUpperCase() ?? 'S'}
-                        </span>
-                      )}
-                      <span className="min-w-0 flex-1 truncate text-sm text-white">{p.name}</span>
-                      {p.id === hostId && (
-                        <span className="shrink-0 rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">Host</span>
-                      )}
-                      {p.id === myId && (
-                        <span className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white/80">You</span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
+            <p className="text-sm font-bold text-white">More</p>
+            <div className="mt-4 space-y-2">
+              <button
+                onClick={reportLive}
+                disabled={reportState !== 'idle'}
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white disabled:opacity-60"
+              >
+                <Flag className="h-4 w-4 shrink-0 text-red-300" />
+                {reportState === 'sent'
+                  ? 'Reported. Thanks for flagging it.'
+                  : reportState === 'sending'
+                    ? 'Reporting...'
+                    : 'Report this live'}
+              </button>
+              <button
+                onClick={() => {
+                  setMoreOpen(false)
+                  setPanelOpen(true)
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white"
+              >
+                <Settings className="h-4 w-4 shrink-0" />
+                Video quality
+              </button>
+              <button
+                onClick={toggleSoundMute}
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white"
+              >
+                <Volume2 className="h-4 w-4 shrink-0" />
+                {soundMuted ? 'Unmute companion sound' : 'Mute companion sound'}
+              </button>
+              <button onClick={() => setMoreOpen(false)} className="min-h-[44px] w-full py-2 text-sm text-white/55">
+                Cancel
+              </button>
             </div>
           </div>
         </div>
       )}
 
+      {/* Companion sheet: who the host is, behind the host chip. */}
+      {companionOpen && (
+        <CompanionSheet
+          hostId={hostId}
+          hostName={hostName}
+          hostAvatar={stream?.provider?.avatar_url ?? null}
+          isSelf={isHostMe}
+          following={following}
+          followerCount={followerCount}
+          onToggleFollow={toggleFollow}
+          onClose={() => setCompanionOpen(false)}
+        />
+      )}
+
+      {/* Audience sheet: top gifters + watching now, behind the
+          avatar stack at the top of the stage. */}
+      {audienceOpen && (
+        <AudienceSheet
+          sessionId={id}
+          tab={audienceTab}
+          onTabChange={setAudienceTab}
+          audience={audience}
+          viewerCount={viewerCount}
+          hostId={hostId}
+          myId={myId}
+          onClose={() => setAudienceOpen(false)}
+          sheetRef={audienceSheetRef}
+          handleProps={audienceHandleProps}
+        />
+      )}
+
       {/* Host moderation sheet */}
       {modTarget && (
         <div className="absolute inset-0 z-30 flex items-end justify-center bg-black/60" onClick={() => setModTarget(null)}>
-          <div className="w-full rounded-t-3xl bg-white p-5 pb-[max(2rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
-            <p className="text-center text-sm font-bold text-charcoal">{modTarget.name}</p>
+          <div className="w-full rounded-t-3xl border-t border-white/10 bg-live-surface p-5 pb-[max(2rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
+            <p className="text-center text-sm font-bold text-white">{modTarget.name}</p>
             <div className="mt-4 space-y-2">
               <button
                 onClick={async () => {
@@ -2707,7 +2773,7 @@ export default function StreamRoomPage() {
                   setDeletedIds(next)
                   setModTarget(null)
                 }}
-                className="w-full min-h-[44px] rounded-2xl bg-cream py-3 text-sm font-semibold text-charcoal"
+                className="w-full min-h-[44px] rounded-2xl bg-white/10 py-3 text-sm font-semibold text-white"
               >
                 Delete this message
               </button>
@@ -2727,7 +2793,7 @@ export default function StreamRoomPage() {
                     setMessages((prev) => prev.filter((x) => x.senderId !== modTarget.senderId))
                     setModTarget(null)
                   }}
-                  className="w-full min-h-[44px] rounded-2xl bg-cream py-3 text-sm font-semibold text-charcoal"
+                  className="w-full min-h-[44px] rounded-2xl bg-white/10 py-3 text-sm font-semibold text-white"
                 >
                   Mute for this stream
                 </button>
@@ -2749,12 +2815,12 @@ export default function StreamRoomPage() {
                     setMessages((prev) => prev.filter((x) => x.senderId !== modTarget.senderId))
                     setModTarget(null)
                   }}
-                  className="w-full min-h-[44px] rounded-2xl bg-red-50 py-3 text-sm font-semibold text-red-600"
+                  className="w-full min-h-[44px] rounded-2xl bg-red-500/15 py-3 text-sm font-semibold text-red-300"
                 >
                   Block from this stream
                 </button>
               )}
-              <button onClick={() => setModTarget(null)} className="w-full min-h-[44px] py-2 text-sm text-neutral-500">
+              <button onClick={() => setModTarget(null)} className="w-full min-h-[44px] py-2 text-sm text-white/55">
                 Cancel
               </button>
             </div>
@@ -2767,23 +2833,23 @@ export default function StreamRoomPage() {
       {panelOpen && (
         <div className="absolute inset-0 z-30 flex items-end justify-center bg-black/60" onClick={() => setPanelOpen(false)}>
           <div
-            className="max-h-[85%] w-full overflow-y-auto rounded-t-3xl bg-white p-5 pb-[max(2rem,env(safe-area-inset-bottom))]"
+            className="max-h-[85%] w-full overflow-y-auto rounded-t-3xl border-t border-white/10 bg-live-surface p-5 pb-[max(2rem,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <p className="text-sm font-bold text-charcoal">Stream controls</p>
-              <button onClick={() => setPanelOpen(false)} aria-label="Close controls" className="flex h-11 w-11 items-center justify-center rounded-full text-neutral-400 hover:bg-neutral-100 -mr-2">
+              <p className="text-sm font-bold text-white">Stream controls</p>
+              <button onClick={() => setPanelOpen(false)} aria-label="Close controls" className="flex h-11 w-11 items-center justify-center rounded-full text-white/50 hover:bg-white/10 -mr-2">
                 <X className="h-5 w-5" />
               </button>
             </div>
             {!isHostMe && canModerate && (
-              <p className="mt-2 text-sm text-neutral-500">
+              <p className="mt-2 text-sm text-white/55">
                 You are a moderator here. Tap a name in chat to delete a message or mute its author.
               </p>
             )}
             {/* Video quality (all viewers) */}
             <div className="mt-4">
-              <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Video quality</p>
+              <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Video quality</p>
               <div className="mt-2 grid grid-cols-4 gap-2">
                 {QUALITY_OPTIONS.map((o) => (
                   <button
@@ -2792,14 +2858,14 @@ export default function StreamRoomPage() {
                     className={
                       qualityChoice === o.value
                         ? 'min-h-[44px] rounded-xl bg-primary px-2 py-2 text-sm font-bold text-white'
-                        : 'min-h-[44px] rounded-xl bg-cream px-2 py-2 text-sm font-semibold text-charcoal'
+                        : 'min-h-[44px] rounded-xl bg-white/10 px-2 py-2 text-sm font-semibold text-white'
                     }
                   >
                     {o.label}
                   </button>
                 ))}
               </div>
-              <p className="mt-2 text-sm text-neutral-500">
+              <p className="mt-2 text-sm text-white/55">
                 Auto adjusts to your network strength. High, Medium and Low cap the picture quality for
                 this device.
               </p>
@@ -2808,7 +2874,7 @@ export default function StreamRoomPage() {
               <div className="mt-4 space-y-5">
                 {/* Pin */}
                 <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Pinned message</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Pinned message</p>
                   {pinEditing ? (
                     <div className="mt-2 flex gap-2">
                       <input
@@ -2816,7 +2882,7 @@ export default function StreamRoomPage() {
                         onChange={(e) => setPinDraft(e.target.value)}
                         maxLength={200}
                         placeholder="Pin a message for viewers"
-                        className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-neutral-200 px-3 py-2 text-base md:text-sm outline-none focus:border-primary"
+                        className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
                       />
                       <button
                         onClick={async () => {
@@ -2836,7 +2902,7 @@ export default function StreamRoomPage() {
                     </div>
                   ) : (
                     <div className="mt-2 flex items-center gap-2">
-                      <p className="min-w-0 flex-1 truncate text-sm text-charcoal">
+                      <p className="min-w-0 flex-1 truncate text-sm text-white">
                         {pinnedText || 'No pin yet'}
                       </p>
                       <button
@@ -2844,7 +2910,7 @@ export default function StreamRoomPage() {
                           setPinDraft(pinnedText ?? '')
                           setPinEditing(true)
                         }}
-                        className="shrink-0 min-h-[44px] rounded-xl bg-cream px-3 py-2 text-sm font-semibold text-charcoal"
+                        className="shrink-0 min-h-[44px] rounded-xl bg-white/10 px-3 py-2 text-sm font-semibold text-white"
                       >
                         {pinnedText ? 'Edit pin' : 'Add pin'}
                       </button>
@@ -2860,7 +2926,7 @@ export default function StreamRoomPage() {
                               setPanelMsg(e instanceof Error ? e.message : 'Could not clear pin')
                             }
                           }}
-                          className="shrink-0 min-h-[44px] rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-600"
+                          className="shrink-0 min-h-[44px] rounded-xl bg-red-500/15 px-3 py-2 text-sm font-semibold text-red-300"
                         >
                           Clear
                         </button>
@@ -2871,7 +2937,7 @@ export default function StreamRoomPage() {
 
                 {/* Slow mode */}
                 <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Slow mode</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Slow mode</p>
                   <select
                     value={slowSel}
                     onChange={async (e) => {
@@ -2884,7 +2950,7 @@ export default function StreamRoomPage() {
                         setPanelMsg(err instanceof Error ? err.message : 'Could not set slow mode')
                       }
                     }}
-                    className="mt-2 min-h-[44px] w-full rounded-xl border border-neutral-200 px-3 py-2 text-base md:text-sm outline-none focus:border-primary"
+                    className="mt-2 min-h-[44px] w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
                   >
                     <option value={0}>Off</option>
                     <option value={5}>5 seconds between messages</option>
@@ -2895,13 +2961,13 @@ export default function StreamRoomPage() {
 
                 {/* Blocked words */}
                 <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Blocked words</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Blocked words</p>
                   <div className="mt-2 flex gap-2">
                     <input
                       value={blockedDraft}
                       onChange={(e) => setBlockedDraft(e.target.value)}
                       placeholder="Comma separated words"
-                      className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-neutral-200 px-3 py-2 text-base md:text-sm outline-none focus:border-primary"
+                      className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
                     />
                     <button
                       onClick={async () => {
@@ -2924,13 +2990,13 @@ export default function StreamRoomPage() {
 
                 {/* Moderators */}
                 <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-400">Moderators</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Moderators</p>
                   <div className="mt-2 flex gap-2">
                     <input
                       value={modUsername}
                       onChange={(e) => setModUsername(e.target.value)}
                       placeholder="Username"
-                      className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-neutral-200 px-3 py-2 text-base md:text-sm outline-none focus:border-primary"
+                      className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
                     />
                     <button
                       onClick={async () => {
@@ -2958,7 +3024,7 @@ export default function StreamRoomPage() {
                           setPanelMsg(e instanceof Error ? e.message : 'Could not remove')
                         }
                       }}
-                      className="shrink-0 min-h-[44px] rounded-xl bg-cream px-3 py-2 text-sm font-semibold text-charcoal"
+                      className="shrink-0 min-h-[44px] rounded-xl bg-white/10 px-3 py-2 text-sm font-semibold text-white"
                     >
                       Remove
                     </button>
@@ -2967,7 +3033,7 @@ export default function StreamRoomPage() {
 
                 {/* Co-host */}
                 <div>
-                  <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-neutral-400">
+                  <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
                     Co-host
                     <HelpTip text="Invite another companion by username and, once they accept, they join this stream live on camera beside you." />
                   </p>
@@ -2976,7 +3042,7 @@ export default function StreamRoomPage() {
                       value={cohostUsername}
                       onChange={(e) => setCohostUsername(e.target.value)}
                       placeholder="Username to invite"
-                      className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-neutral-200 px-3 py-2 text-base md:text-sm outline-none focus:border-primary"
+                      className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
                     />
                     <button
                       onClick={async () => {
@@ -3008,23 +3074,23 @@ export default function StreamRoomPage() {
 
                 {/* PK battle */}
                 <div>
-                  <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-neutral-400">
+                  <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
                     PK battle
                     <HelpTip text="A PK is a 10 minute gift contest against another live host. Viewers on both sides send gifts, the host with the most gift coins wins, and every gift still pays out as normal earnings." />
                   </p>
                   {pkBattle && pkBattle.status === 'active' ? (
-                    <p className="mt-2 text-sm text-charcoal">
+                    <p className="mt-2 text-sm text-white">
                       Battle running against {pkBattle.opponent?.hostName ?? 'your opponent'}. Ends in{' '}
                       {pkTimeLeft}.
                     </p>
                   ) : pkOptions.length === 0 ? (
-                    <p className="mt-2 text-sm text-neutral-500">No other streams are live right now.</p>
+                    <p className="mt-2 text-sm text-white/55">No other streams are live right now.</p>
                   ) : (
                     <div className="mt-2 flex gap-2">
                       <select
                         value={pkOpponent}
                         onChange={(e) => setPkOpponent(e.target.value)}
-                        className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-neutral-200 px-3 py-2 text-base md:text-sm outline-none focus:border-primary"
+                        className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
                       >
                         <option value="">Pick an opponent stream</option>
                         {pkOptions.map((o) => (
@@ -3063,7 +3129,7 @@ export default function StreamRoomPage() {
                 </div>
               </div>
             )}
-            {panelMsg && <p className="mt-4 text-center text-sm font-medium text-neutral-500">{panelMsg}</p>}
+            {panelMsg && <p className="mt-4 text-center text-sm font-medium text-white/55">{panelMsg}</p>}
           </div>
         </div>
       )}
@@ -3115,66 +3181,16 @@ export default function StreamRoomPage() {
       {/* Legibility scrim: comments float over the video */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/60 via-black/25 to-transparent" />
 
-      {/* Join chips: arrivals are announced, TikTok-style; the
-          comment stack rides up while chips are showing. */}
-      {joins.length > 0 && (
-        <div className="pointer-events-none absolute bottom-24 left-3 z-10 flex flex-col gap-1.5 lg:bottom-4">
-          {joins.map((j) => (
-            <div
-              key={j.key}
-              className={`flex w-fit animate-pop-in items-center gap-1.5 rounded-full py-1 pl-1 pr-3 backdrop-blur-sm ${j.gold ? 'bg-gold/25 ring-1 ring-gold/70' : 'bg-black/50'}`}
-            >
-              {j.avatar ? (
-                <img src={j.avatar} alt="" className="h-5 w-5 rounded-full object-cover" draggable={false} />
-              ) : (
-                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${j.gold ? 'bg-gold text-charcoal' : 'bg-primary text-white'}`}>
-                  {j.name[0]?.toUpperCase() ?? 'S'}
-                </span>
-              )}
-              <span className="text-sm text-white">
-                <span className="font-semibold">{j.name}</span> <span className="text-white/70">joined</span>
-              </span>
-              {j.gold && <Crown className="h-3.5 w-3.5 text-gold" aria-hidden />}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Comments */}
-      <div
-        className="pointer-events-none absolute left-3 right-20 flex max-h-56 flex-col justify-end gap-1.5 overflow-hidden lg:hidden"
-        style={{ bottom: joins.length > 0 ? `calc(6rem + ${joins.length * 2.25}rem)` : '6rem' }}
-      >
-        {visibleMessages.map((m) => (
-          <div key={m.id} className={m.gift ? 'w-fit max-w-full rounded-2xl bg-gold/25 px-2.5 py-1.5 ring-1 ring-gold/60 backdrop-blur-[2px]' : 'w-fit max-w-full rounded-2xl bg-black/35 px-2.5 py-1.5 backdrop-blur-[2px]'}>
-            <p className="pointer-events-auto text-sm leading-snug text-white">
-              {typeof m.level === 'number' && (
-                <span className="mr-1 rounded-full bg-gold px-1.5 py-px align-middle text-[11px] font-bold text-charcoal">
-                  FAN {m.level}
-                </span>
-              )}
-              {m.senderId && fanIds.has(m.senderId) && <FanBadge className="mr-1" />}
-              <button
-                disabled={!canModerate || m.mine}
-                onClick={() => setModTarget(m)}
-                className={`font-semibold ${m.mine || (m.senderId && fanIds.has(m.senderId)) ? 'text-gold' : 'text-white/85'} ${canModerate && !m.mine ? 'underline decoration-dotted' : ''}`}
-              >
-                {m.name}:{' '}
-              </button>
-              <span className="text-white/95">{m.body}</span>
-            </p>
-          </div>
-        ))}
-      </div>
-
-      {/* Like count */}
-      {likes > 0 && (
-        <div className="absolute bottom-24 right-3 flex flex-col items-center gap-1 lg:hidden">
-          <span className="rounded-full bg-black/50 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
-            {formatCompactCount(likes)}
-          </span>
-        </div>
-      )}
+      {/* Floating chat: join chips plus the windowed comment
+          feed over the stage (components/live/room/ChatFeed). */}
+      <ChatFeed
+        messages={visibleMessages}
+        joins={joins}
+        hostId={hostId}
+        fanIds={fanIds}
+        canModerate={canModerate}
+        onModTarget={(m) => setModTarget(m)}
+      />
 
       {/* Gate notice: leak scan, blocked word, mute, or slow mode */}
       {chatBlocked && (
@@ -3185,9 +3201,9 @@ export default function StreamRoomPage() {
 
       {/* Co-host invitation prompt */}
       {cohostInvite === 'invited' && (
-        <div className="absolute inset-x-3 bottom-36 z-30 rounded-2xl bg-white p-4 shadow-xl lg:mx-auto lg:max-w-md">
-          <p className="text-sm font-bold text-charcoal">Co-host invitation</p>
-          <p className="mt-0.5 text-sm text-neutral-500">
+        <div className="absolute inset-x-3 bottom-36 z-30 rounded-2xl border border-white/10 bg-live-surface p-4 shadow-xl lg:mx-auto lg:max-w-md">
+          <p className="text-sm font-bold text-white">Co-host invitation</p>
+          <p className="mt-0.5 text-sm text-white/60">
             {hostName} invited you to publish in this stream. Your camera and mic will go live to
             every viewer.
           </p>
@@ -3201,7 +3217,7 @@ export default function StreamRoomPage() {
             </button>
             <button
               onClick={declineCohost}
-              className="min-h-[44px] rounded-full bg-cream px-5 py-2.5 text-sm font-semibold text-charcoal"
+              className="min-h-[44px] rounded-full bg-white/10 px-5 py-2.5 text-sm font-semibold text-white"
             >
               Decline
             </button>
@@ -3209,59 +3225,16 @@ export default function StreamRoomPage() {
         </div>
       )}
 
-      {/* Bottom bar */}
-        {showLiveEmoji && (
-          <div className="absolute inset-x-3 bottom-full z-30 mb-2">
-            <EmojiPicker dark onPick={(g) => setDraft((prev) => (prev + g).slice(0, 200))} />
-          </div>
-        )}
-      <div className="absolute inset-x-0 bottom-0 flex items-center gap-2 px-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-2 lg:hidden">
-        <div className="flex min-w-0 flex-1 items-center rounded-full bg-black/50 shadow-lg ring-1 ring-white/10 backdrop-blur-sm">
-          <button
-            onClick={() => setShowLiveEmoji((v) => !v)}
-            aria-label="Emoji"
-            className="ml-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white/70"
-          >
-            <Smile className="h-5 w-5" />
-          </button>
-          <input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && sendChat()}
-            placeholder="Say something nice…"
-            maxLength={200}
-            className="min-w-0 min-h-[44px] flex-1 bg-transparent px-4 py-2.5 text-base md:text-sm text-white outline-none placeholder:text-white/50"
-          />
-          <Tooltip label="Send comment">
-            <button
-              onClick={sendChat}
-              disabled={!draft.trim()}
-              aria-label="Send comment"
-              className="mr-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
-            >
-              <Send className="h-4 w-4" />
-            </button>
-          </Tooltip>
-        </div>
-        <Tooltip label="Send a gift">
-          <button
-            onClick={() => openGiftPanel('gifts')}
-            aria-label="Send a gift"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary text-white shadow-lg shadow-primary/40 active:scale-95"
-          >
-            <Gift className="h-5 w-5" />
-          </button>
-        </Tooltip>
-        <Tooltip label="Like">
-          <button
-            onClick={() => tapLike(4)}
-            aria-label="Like"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm active:scale-95"
-          >
-            <Heart className="h-5 w-5" />
-          </button>
-        </Tooltip>
-      </div>
+      {/* Bottom bar: comment input only. Gift and like moved to
+          the right rail (components/live/room/BottomBar). */}
+      <BottomBar
+        draft={draft}
+        onDraftChange={setDraft}
+        onSend={sendChat}
+        showEmoji={showLiveEmoji}
+        onToggleEmoji={() => setShowLiveEmoji((v) => !v)}
+        onPickEmoji={(g) => setDraft((prev) => (prev + g).slice(0, 200))}
+      />
 
       {/* Gift store sheet (components/live/GiftPanel.tsx) */}
       {giftOpen && (
@@ -3323,10 +3296,10 @@ export default function StreamRoomPage() {
         }
       `}</style>
 
-        </div>
+      </StageVideo>
 
         {/* Gift bar: always visible under the stage (desktop) */}
-        <div className="hidden h-[76px] shrink-0 items-center gap-2 border-t border-white/10 bg-[#0B0B0F] px-3 lg:flex">
+        <div className="hidden h-[76px] shrink-0 items-center gap-2 border-t border-white/10 bg-live-void px-3 lg:flex">
           <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
             {catalog.map((g) => (
               <button
@@ -3364,8 +3337,9 @@ export default function StreamRoomPage() {
           >
             All gifts
           </button>
-          <Tooltip label="Like">
+          <Tooltip label="Like (hold for more)">
             <button
+              {...likeHoldProps}
               onClick={() => tapLike(1)}
               aria-label="Like"
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary text-white shadow-lg shadow-primary/40 active:scale-95"
@@ -3377,7 +3351,7 @@ export default function StreamRoomPage() {
       </div>
 
       {/* Chat rail: host, viewers, top gifters, the full chat (desktop) */}
-      <aside className="hidden w-[340px] shrink-0 flex-col border-l border-white/10 bg-[#0B0B0F] lg:flex">
+      <aside className="hidden w-[340px] shrink-0 flex-col border-l border-white/10 bg-live-void lg:flex">
         <div className="border-b border-white/10 p-4">
           <div className="flex items-center gap-3">
             {stream?.provider?.avatar_url ? (
@@ -3432,22 +3406,15 @@ export default function StreamRoomPage() {
               <p className="text-sm text-white/40">No comments yet. Say the first hello.</p>
             )}
             {visibleMessages.map((m) => (
-              <p key={m.id} className="text-sm leading-snug text-white">
-                {typeof m.level === 'number' && (
-                  <span className="mr-1 rounded-full bg-gold px-1.5 py-px align-middle text-[11px] font-bold text-charcoal">
-                    FAN {m.level}
-                  </span>
-                )}
-                {m.senderId && fanIds.has(m.senderId) && <FanBadge className="mr-1" />}
-                <button
-                  disabled={!canModerate || m.mine}
-                  onClick={() => setModTarget(m)}
-                  className={`font-semibold ${m.mine || (m.senderId && fanIds.has(m.senderId)) ? 'text-gold' : 'text-white/70'} ${canModerate && !m.mine ? 'underline decoration-dotted' : ''}`}
-                >
-                  {m.name}:{' '}
-                </button>
-                <span className="text-white/95">{m.body}</span>
-              </p>
+              <ChatFeedRow
+                key={m.id}
+                m={m}
+                hostId={hostId}
+                isFan={m.senderId ? fanIds.has(m.senderId) : false}
+                canModerate={canModerate}
+                onModTarget={(msg) => setModTarget(msg)}
+                variant="plain"
+              />
             ))}
           </div>
         </div>
@@ -3500,8 +3467,9 @@ export default function StreamRoomPage() {
               <Gift className="h-5 w-5" />
             </button>
           </Tooltip>
-          <Tooltip label="Like">
+          <Tooltip label="Like (hold for more)">
             <button
+              {...likeHoldProps}
               onClick={() => tapLike(1)}
               aria-label="Like"
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white active:scale-95"

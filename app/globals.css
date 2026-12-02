@@ -666,3 +666,85 @@ h1, h2, h3, h4 {
   .text-4xl { font-size: 1.72rem; line-height: 2.05rem; }
   .text-3xl { font-size: 1.45rem; line-height: 1.8rem; }
 }
+
+/* ------------------------------------------------------------------
+   Live room theme (Phase 1): a private members lounge after dark.
+   Everything here is scoped under .live-theme so the rest of the
+   app keeps the light house theme untouched. Tokens: void
+   #0B0710, surface #14101A, raised #1C1624, hairline white 8%,
+   garnet #AC244D (the app primary), champagne #D8B878.
+   ------------------------------------------------------------------ */
+.live-theme {
+  --live-void: #0B0710;
+  --live-surface: #14101A;
+  --live-raised: #1C1624;
+  --live-hairline: rgba(255, 255, 255, 0.08);
+  --live-text: #F5EDEF;
+  --live-text-2: rgba(245, 237, 239, 0.72);
+  --live-champagne: #D8B878;
+  background: var(--live-void);
+  color: var(--live-text);
+}
+
+/* Dark glass: surface at 60% over a blurred poster, one hairline. */
+.live-glass {
+  background: rgba(20, 16, 26, 0.6);
+  border: 1px solid var(--live-hairline);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+/* Warm-black readability scrims over the stage video. */
+.live-scrim-top {
+  background: linear-gradient(to bottom, rgba(11, 7, 16, 0.85), rgba(11, 7, 16, 0));
+}
+.live-scrim-bottom {
+  background: linear-gradient(to top, rgba(11, 7, 16, 0.85), rgba(11, 7, 16, 0.28) 55%, rgba(11, 7, 16, 0));
+}
+
+/* A 6% warm wash plus a soft edge vignette over the stage. No
+   grain image: the battery cost on low-end phones is real. */
+.live-vignette {
+  background:
+    linear-gradient(rgba(11, 7, 16, 0.06), rgba(11, 7, 16, 0.06)),
+    radial-gradient(115% 92% at 50% 42%, rgba(11, 7, 16, 0) 58%, rgba(11, 7, 16, 0.32) 100%);
+}
+
+/* The garnet glow for the one primary action on a live screen. */
+.live-glow {
+  box-shadow: 0 0 24px rgba(172, 36, 77, 0.35);
+}
+
+/* Floating chat: a message rises in, holds, then fades out at 12
+   seconds over 600ms. Transform and opacity only. The list cap in
+   the page removes the node once it has faded. */
+@keyframes live-chat-life {
+  0% { opacity: 0; transform: translateY(6px); }
+  4% { opacity: 1; transform: translateY(0); }
+  95% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.live-chat-msg {
+  animation: live-chat-life 12.6s ease-out forwards;
+  will-change: transform, opacity;
+}
+
+/* Tap and hold on the feed freezes the fade and the window. */
+.live-hold-paused,
+.live-hold-paused * {
+  animation-play-state: paused !important;
+}
+
+/* Join chips: a short, gentle entry (transform and opacity). */
+@keyframes live-chip-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.live-chip-in {
+  animation: live-chip-in 300ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-chat-msg { animation: none; }
+  .live-chip-in { animation: none; }
+}
