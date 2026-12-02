@@ -45,6 +45,7 @@ import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
 import { LIVE_COPY } from '@/lib/live/copy'
 import { useLiveRoom, ReconnectLoop, noteStageGesture, soundRemembered, stageGestureSeen } from '@/lib/live/useLiveRoom'
 import { HostDock } from '@/components/live/room/HostDock'
+import { HelpSheet } from '@/components/safety/HelpSheet'
 import { ModSheet } from '@/components/live/room/ModSheet'
 import {
   MOD_PERM_KEYS,
@@ -55,7 +56,7 @@ import {
 } from '@/lib/live/modPerms'
 import { useLowBatteryWarning, useScreenAwake } from '@/components/live/room/useHostPresentation'
 import { takeHandoffTracks } from '@/lib/live/mediaHandoff'
-import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Radio, Send, Settings, ShareForward, X,
+import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Radio, Send, Settings, ShareForward, ShieldAlert, X,
   PictureInPicture2, Smartphone, Smile, Mic, MicOff, Video, Volume2 } from '@/lib/icons'
 import EmojiPicker from '@/components/chat/EmojiPicker'
 import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
@@ -119,6 +120,22 @@ const GUEST_POLICY_OPTIONS: { value: GuestPolicy; label: string; help: string }[
     label: 'Video',
     help: 'Viewers can ask with voice, and verified Companions can ask to join on camera. You approve each one.',
   },
+]
+
+// Report reasons (POST /api/live/report): the seven the trust
+// team triages by, in the plain words a viewer reads. The route
+// maps each value to the stored live_reports reason; the grave
+// ones (under_18, no_consent) hold the live at once under the
+// migration 092 trigger, and any reason holds it at 3 distinct
+// reporters inside 5 minutes.
+const REPORT_REASONS: { value: string; label: string }[] = [
+  { value: 'under_18', label: 'Under 18' },
+  { value: 'no_consent', label: 'No consent' },
+  { value: 'harassment', label: 'Harassment' },
+  { value: 'contact', label: 'Contact or solicitation' },
+  { value: 'violence', label: 'Violence or self-harm' },
+  { value: 'spam', label: 'Spam' },
+  { value: 'other', label: 'Other' },
 ]
 
 /** One guest request row, as the guests route shapes it. */
@@ -572,7 +589,20 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     },
     [incomingPs, psBusy, router]
   )
-  const [reportState, setReportState] = useState<'idle' | 'sending' | 'sent'>('idle')
+  // Reporting runs through POST /api/live/report (reason sheet
+  // below): the route checks the reporter belongs in the room,
+  // stores the reason, and the confirmation the sheet shows is
+  // the route's own received sentence.
+  const [reportOpen, setReportOpen] = useState(false)
+  const [reportBusy, setReportBusy] = useState<string | null>(null)
+  const [reportSent, setReportSent] = useState(false)
+  const [reportError, setReportError] = useState('')
+  // Safety hold (migration 092): the trust team's pause. Set
+  // from the boot read, the realtime session update, and the
+  // 'system' safetyhold packet; cleared by safetyresume when an
+  // admin resumes the live. Viewers get the full-stage cover;
+  // the host gets a banner and keeps presenting behind it.
+  const [safetyHold, setSafetyHold] = useState(false)
   const [pinSeen, setPinSeen] = useState<string | null>(null)
   const [soundMuted, setSoundMuted] = useState(false)
   const soundMutedRef = useRef(false)
@@ -589,14 +619,34 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     setSoundMuted(soundMutedRef.current)
     applySoundMute()
   }, [applySoundMute])
-  const reportLive = useCallback(async () => {
-    if (!myId || reportState !== 'idle') return
-    setReportState('sending')
-    const { error } = await supabase
-      .from('live_reports')
-      .insert({ session_id: id, reporter_id: myId, reason: 'other' })
-    setReportState(error ? 'idle' : 'sent')
-  }, [id, myId, reportState, supabase])
+  const submitReport = useCallback(
+    async (reason: string) => {
+      if (reportBusy) return
+      setReportBusy(reason)
+      setReportError('')
+      try {
+        const res = await fetch('/api/live/report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: id, reason }),
+        })
+        const j = (await res.json().catch(() => ({}))) as { error?: string }
+        if (!res.ok) throw new Error(j.error ?? LIVE_COPY.genericFailure)
+        setReportSent(true)
+      } catch (e) {
+        setReportError(e instanceof Error ? e.message : LIVE_COPY.genericFailure)
+      } finally {
+        setReportBusy(null)
+      }
+    },
+    [id, reportBusy]
+  )
+  const openReport = useCallback(() => {
+    setReportSent(false)
+    setReportError('')
+    setReportBusy(null)
+    setReportOpen(true)
+  }, [])
   // Host presentation helpers: keep her screen awake while she
   // presents, and warn her about a low battery before it can
   // end the show.
@@ -1179,9 +1229,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         // a client forgery (viewer tokens cannot publish data at
         // all now, so this is belt and braces) and is dropped. The
         // one client-authored topic left is the host's own pin.
-        const serverOnlyTopics: (string | undefined)[] = [CHAT_TOPIC, GIFT_TOPIC, LIKE_TOPIC, 'goal', 'match', 'guest']
+        const serverOnlyTopics: (string | undefined)[] = [CHAT_TOPIC, GIFT_TOPIC, LIKE_TOPIC, 'goal', 'match', 'guest', 'system']
         if (participant && serverOnlyTopics.includes(parsed.topic)) return
         if (participant && parsed.topic === 'pin' && participant.identity !== hostIdRef.current) return
+        if (parsed.topic === 'system') {
+          // Room-level notices from the server: the safety hold
+          // landing and an admin resuming the live. The 'ended'
+          // type needs no branch here; the room deletion that
+          // follows it drives the ended phase on its own.
+          if (parsed.type === 'safetyhold') setSafetyHold(true)
+          else if (parsed.type === 'safetyresume') setSafetyHold(false)
+          return
+        }
         if (parsed.topic === 'guest') {
           // Guest announcements from the guests route: policy
           // changes, requests, accepts, declines, removals and
@@ -1488,6 +1547,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     audienceOpen ||
     companionOpen ||
     moreOpen ||
+    reportOpen ||
     guestSheetOpen ||
     psSheetOpen ||
     incomingPs !== null ||
@@ -1937,7 +1997,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
 
       const { data: session } = await supabase
         .from('live_sessions')
-        .select('id, provider_id, title, price_ngn, ticket_coins, fans_free, teaser_url, access_mode, status, pinned_text, slow_mode_seconds, blocked_words, like_count, chat_mode, guest_policy')
+        .select('id, provider_id, title, price_ngn, ticket_coins, fans_free, teaser_url, access_mode, status, pinned_text, slow_mode_seconds, blocked_words, like_count, chat_mode, guest_policy, safety_hold')
         .eq('id', id)
         .maybeSingle()
       if (cancelled) return
@@ -1964,6 +2024,9 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       setGuestPolicy(
         ((session as { guest_policy?: string | null }).guest_policy as GuestPolicy | null) ??
           'off'
+      )
+      setSafetyHold(
+        (session as { safety_hold?: boolean | null }).safety_hold === true
       )
       setBlockedDraft((session.blocked_words ?? []).join(', '))
 
@@ -2264,6 +2327,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
               slow_mode_seconds?: number
               blocked_words?: string[]
               guest_policy?: string
+              safety_hold?: boolean
             }
             if ('pinned_text' in row) setPinnedText(row.pinned_text ?? null)
             if (typeof row.slow_mode_seconds === 'number') setSlowSel(row.slow_mode_seconds)
@@ -2275,6 +2339,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
             ) {
               setGuestPolicy(row.guest_policy)
             }
+            // The hold and its lifting both land on the session
+            // row, so this update is the cover's safety net when
+            // a system packet was missed.
+            if (typeof row.safety_hold === 'boolean') setSafetyHold(row.safety_hold)
           }
         )
         .subscribe()
@@ -4055,6 +4123,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           Math.floor((psNow - incomingPs.receivedAt) / 1000)
       )
     : 0
+  // A held room reads differently to the two sides of the
+  // stage: viewers get the cover, the host gets a banner and
+  // keeps her controls.
+  const heldViewer = safetyHold && !isHostMe
   const canModerate = isHostMe || isModerator
   const canManageGuests = isHostMe || myModPerms?.guests === true
 
@@ -4667,16 +4739,14 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 </button>
               )}
               <button
-                onClick={reportLive}
-                disabled={reportState !== 'idle'}
-                className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white disabled:opacity-60"
+                onClick={() => {
+                  setMoreOpen(false)
+                  openReport()
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white"
               >
                 <Flag className="h-4 w-4 shrink-0 text-red-300" />
-                {reportState === 'sent'
-                  ? 'Reported. Thanks for flagging it.'
-                  : reportState === 'sending'
-                    ? 'Reporting...'
-                    : 'Report this live'}
+                Report this live
               </button>
               <button
                 onClick={() => {
@@ -4699,6 +4769,58 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 Cancel
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Report sheet: the seven reasons, sent through
+          /api/live/report. The confirmation state is the
+          route's received sentence, word for word. */}
+      {reportOpen && (
+        <div className="absolute inset-0 z-40 flex items-end justify-center bg-black/60" onClick={() => setReportOpen(false)}>
+          <div
+            className="w-full max-w-md rounded-t-3xl border-t border-white/10 bg-live-surface p-5 pb-[max(2rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-sm font-bold text-white">Report this live</p>
+            {reportSent ? (
+              <>
+                <p className="mt-3 text-sm leading-relaxed text-white/70">
+                  {LIVE_COPY.reportReceived}
+                </p>
+                <button
+                  onClick={() => setReportOpen(false)}
+                  className="mt-4 min-h-[48px] w-full rounded-2xl bg-primary py-3 text-sm font-bold text-white"
+                >
+                  Done
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="mt-2 text-sm leading-relaxed text-white/55">
+                  Tell us what is wrong and our team will take a look.
+                </p>
+                <div className="mt-4 space-y-2">
+                  {REPORT_REASONS.map((r) => (
+                    <button
+                      key={r.value}
+                      onClick={() => void submitReport(r.value)}
+                      disabled={reportBusy !== null}
+                      className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white disabled:opacity-60"
+                    >
+                      <Flag className="h-4 w-4 shrink-0 text-red-300" />
+                      {reportBusy === r.value ? 'Sending...' : r.label}
+                    </button>
+                  ))}
+                </div>
+                {reportError && (
+                  <p className="mt-3 text-sm font-medium text-red-300">{reportError}</p>
+                )}
+                <button onClick={() => setReportOpen(false)} className="mt-2 min-h-[44px] w-full py-2 text-sm text-white/55">
+                  Cancel
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -5517,6 +5639,19 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 {guestListsJsx}
               </div>
             )}
+            {/* Support: the host's private door to the trust
+                team, the same HelpSheet her profile settings
+                carry. It opens a safety ticket only she and the
+                support team can see; nobody in the room is told
+                anything. */}
+            {isHostMe && (
+              <div className="mt-5">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-white/40">Support</p>
+                <div className="mt-2 rounded-2xl bg-white/5 px-2 py-1 ring-1 ring-white/10">
+                  <HelpSheet variant="dark" />
+                </div>
+              </div>
+            )}
             {panelMsg && <p className="mt-4 text-center text-sm font-medium text-white/55">{panelMsg}</p>}
           </div>
         </div>
@@ -5642,6 +5777,38 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         onPickEmoji={(g) => setDraft((prev) => (prev + g).slice(0, 200))}
       />
 
+      {/* Safety hold, viewer side: the whole stage is covered
+          and every action under it (chat input, gift rail, like)
+          is out of reach until an admin resumes the live or it
+          ends. The top bar stays above the cover, so leaving is
+          always possible. Her publishing is untouched; only the
+          audience's view is paused. */}
+      {heldViewer && (
+        <div className="absolute inset-0 z-[25] flex flex-col items-center justify-center bg-live-void/95 px-8 text-center">
+          <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white/10 text-champagne">
+            <ShieldAlert className="h-7 w-7" />
+          </span>
+          <p className="mt-4 max-w-[300px] text-base font-bold leading-relaxed text-white">
+            {LIVE_COPY.safetyHold}
+          </p>
+          <p className="mt-2 max-w-[300px] text-sm leading-relaxed text-white/60">
+            {LIVE_COPY.safetyHoldStay}
+          </p>
+        </div>
+      )}
+
+      {/* Safety hold, host side: a banner, not a cover. She
+          keeps presenting and keeps every control; only her
+          audience's view is paused. */}
+      {safetyHold && isHostMe && (
+        <div className="absolute inset-x-3 top-[calc(max(env(safe-area-inset-top),12px)+64px)] z-30 flex justify-center">
+          <span className="flex items-center gap-2 rounded-full bg-amber-500/95 px-4 py-2 text-sm font-semibold text-charcoal shadow-lg">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            {LIVE_COPY.safetyHoldHost}
+          </span>
+        </div>
+      )}
+
       {/* Gift store sheet (components/live/GiftPanel.tsx) */}
       {giftOpen && (
         <GiftPanel
@@ -5707,8 +5874,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
 
       </StageVideo>
 
-        {/* Gift bar: always visible under the stage (desktop) */}
-        <div className="hidden h-[76px] shrink-0 items-center gap-2 border-t border-white/10 bg-live-void px-3 lg:flex">
+        {/* Gift bar: always visible under the stage (desktop).
+            On a safety hold it goes inert for viewers, matching
+            the covered stage above it. */}
+        <div className={`hidden h-[76px] shrink-0 items-center gap-2 border-t border-white/10 bg-live-void px-3 lg:flex ${heldViewer ? 'pointer-events-none opacity-40' : ''}`}>
           <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
             {catalog.map((g) => (
               <button
@@ -5835,7 +6004,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           </p>
         )}
 
-        <div className="relative flex items-center gap-2 border-t border-white/10 p-3">
+        <div className={`relative flex items-center gap-2 border-t border-white/10 p-3 ${heldViewer ? 'pointer-events-none opacity-40' : ''}`}>
           {showLiveEmoji && (
             <div className="absolute inset-x-3 bottom-full z-30 mb-2">
               <EmojiPicker dark onPick={(g) => setDraft((prev) => (prev + g).slice(0, 200))} />

@@ -113,6 +113,26 @@ export async function POST(req: NextRequest) {
       console.error('[live/token] ban check failed, allowing mint', e);
     }
 
+    // Companion live ban (migration 101): an admin can bar a
+    // companion from live altogether. The ban is enforced where
+    // she presents, here on the host and publisher paths when
+    // the caller is this session's host, alongside the start
+    // and go-live routes. Her viewer path is untouched: being
+    // banned from presenting does not bar her from watching.
+    if (isHost && role !== 'viewer') {
+      const { data: banProfile } = await supabase
+        .from('profiles')
+        .select('live_banned')
+        .eq('id', user.id)
+        .maybeSingle();
+      if ((banProfile as { live_banned?: boolean } | null)?.live_banned) {
+        return NextResponse.json(
+          { error: LIVE_COPY.liveUnavailable },
+          { status: 403 }
+        );
+      }
+    }
+
     // Age assurance (Phase 4.2): a signed-in viewer must have
     // confirmed 18 or over server side (POST /api/live/age
     // stamps profiles.age_confirmed_at) before any viewer token

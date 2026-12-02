@@ -22,6 +22,10 @@ export const LIVE_COPY = {
     'You do not have enough coins for this. Add coins to continue.',
   genericFailure: 'Something went wrong on our side. Please try again.',
   safetyHold: 'This live is paused while our team takes a look.',
+  safetyHoldStay:
+    'You can stay here. If the live resumes, it will continue on this screen.',
+  safetyHoldHost: 'Your live is paused while our team takes a look.',
+  liveUnavailable: 'Live is not available on your account right now.',
   reportReceived: 'We received your report. Our team will review it.',
   ageRequired: 'Confirm you are 18 or over to watch live.',
   ageUnder18: 'You must be 18 or over to watch live.',

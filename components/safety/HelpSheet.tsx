@@ -12,8 +12,14 @@ import { HELP_HOTLINES } from '@/lib/safety/hotlines'
  * and the support team can see, and lists phone lines she can
  * call right away. Nothing here notifies anyone else, and nothing
  * shows on her public profile.
+ *
+ * The same sheet is the host's discreet help door inside the
+ * live room's stream controls (variant 'dark' restyles only the
+ * trigger row for the dark panel; the sheet itself, a private
+ * surface, is identical everywhere).
  */
-export function HelpSheet() {
+export function HelpSheet({ variant = 'light' }: { variant?: 'light' | 'dark' }) {
+  const dark = variant === 'dark'
   const [open, setOpen] = useState(false)
   const [message, setMessage] = useState('')
   const [sending, setSending] = useState(false)
@@ -53,12 +59,14 @@ export function HelpSheet() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="flex min-h-[44px] w-full items-center gap-3 rounded-2xl px-2 py-2 text-left transition-colors hover:bg-white"
+        className={`flex min-h-[44px] w-full items-center gap-3 rounded-2xl px-2 py-2 text-left transition-colors ${
+          dark ? 'hover:bg-white/10' : 'hover:bg-white'
+        }`}
       >
-        <Shield aria-hidden className="h-5 w-5 shrink-0 text-neutral-400" />
+        <Shield aria-hidden className={`h-5 w-5 shrink-0 ${dark ? 'text-white/50' : 'text-neutral-400'}`} />
         <span>
-          <span className="block text-sm font-medium text-neutral-600">I need help</span>
-          <span className="block text-xs text-neutral-400">
+          <span className={`block text-sm font-medium ${dark ? 'text-white' : 'text-neutral-600'}`}>I need help</span>
+          <span className={`block text-xs ${dark ? 'text-white/50' : 'text-neutral-400'}`}>
             Private. Only the Intima support team can see this.
           </span>
         </span>

@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
 
     const { data: profile } = await supabase
       .from('profiles')
-      .select('role')
+      .select('role, live_banned')
       .eq('id', user.id)
       .maybeSingle();
     // Companions host streams; admins and super admins may also
@@ -43,6 +43,15 @@ export async function POST(req: NextRequest) {
     if (!['model', 'admin', 'super_admin'].includes(profile?.role ?? '')) {
       return NextResponse.json(
         { error: 'Only companions can go live' },
+        { status: 403 }
+      );
+    }
+    // Companion live ban (migration 101): an admin has barred
+    // this account from live. Enforced here, at the scheduled
+    // go-live flip, and on the token route's host path.
+    if ((profile as { live_banned?: boolean } | null)?.live_banned) {
+      return NextResponse.json(
+        { error: LIVE_COPY.liveUnavailable },
         { status: 403 }
       );
     }

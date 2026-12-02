@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
+import { LIVE_COPY } from '@/lib/live/copy';
 
 /**
  * POST /api/live/go-live
@@ -40,6 +41,20 @@ export async function POST(req: NextRequest) {
     }
     if (session.provider_id !== user.id) {
       return NextResponse.json({ error: 'Only the host can go live' }, { status: 403 });
+    }
+    // Companion live ban (migration 101): a scheduled stream is
+    // still a start, so the admin's bar applies at this flip
+    // too, not only at immediate start.
+    const { data: banProfile } = await service
+      .from('profiles')
+      .select('live_banned')
+      .eq('id', user.id)
+      .maybeSingle();
+    if ((banProfile as { live_banned?: boolean } | null)?.live_banned) {
+      return NextResponse.json(
+        { error: LIVE_COPY.liveUnavailable },
+        { status: 403 }
+      );
     }
     if (session.status === 'live') {
       return NextResponse.json({ ok: true, alreadyLive: true });
