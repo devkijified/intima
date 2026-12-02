@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { createClient } from '@/lib/supabase/client'
 import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
 import { Crown, People, Star } from '@/lib/icons'
 
@@ -13,49 +12,35 @@ interface LeaderRow {
   avatar: string | null
 }
 
-/** Live-updated gift leaderboard rows for one session. The realtime
- * channel topic carries a per-instance key: supabase returns the SAME
- * channel object for a repeated topic, so two instances sharing one
- * topic would crash the room when the second adds its listener. */
+/** Top gifters for one session, from the server aggregate at
+ * /api/live/leaders (gift_transactions reads are parties-only
+ * since migration 093, so the room can no longer total them
+ * itself). Loaded on mount and refreshed on a slow poll; the
+ * topicKey keeps the three board instances on their own cadence
+ * bookkeeping, as it did for their realtime channels before. */
 function useGiftLeaders(sessionId: string, topicKey: string) {
   const [rows, setRows] = useState<LeaderRow[]>([])
-  const supabase = createClient()
 
   useEffect(() => {
     let live = true
     const load = async () => {
-      const { data: txs } = await supabase
-        .from('gift_transactions')
-        .select('sender_id, coin_cost')
-        .eq('session_id', sessionId)
-      if (!txs) return
-      const totals: Record<string, number> = {}
-      for (const t of txs as any[]) totals[t.sender_id] = (totals[t.sender_id] ?? 0) + t.coin_cost
-      const ids = Object.keys(totals)
-      if (ids.length === 0) { if (live) setRows([]); return }
-      const { data: profs } = await supabase
-        .from('profiles').select('id, display_name, avatar_url').in('id', ids)
-      const { data: stats } = await supabase
-        .from('gifter_stats').select('user_id, level').in('user_id', ids)
-      const levelBy: Record<string, number> = {}
-      for (const s of (stats ?? []) as any[]) levelBy[s.user_id] = s.level
-      const names: Record<string, string> = {}
-      const avatars: Record<string, string | null> = {}
-      for (const p of (profs ?? []) as any[]) { names[p.id] = p.display_name ?? 'Someone'; avatars[p.id] = p.avatar_url ?? null }
-      if (live) {
-        setRows(ids
-          .map((id) => ({ userId: id, name: names[id] ?? 'Someone', coins: totals[id], level: levelBy[id] ?? 1, avatar: avatars[id] ?? null }))
-          .sort((a, b) => b.coins - a.coins)
-          .slice(0, 10))
+      try {
+        const res = await fetch(
+          `/api/live/leaders?sessionId=${encodeURIComponent(sessionId)}`
+        )
+        if (!res.ok) return
+        const j = (await res.json()) as { leaders?: LeaderRow[] }
+        if (live && Array.isArray(j.leaders)) setRows(j.leaders)
+      } catch {
+        /* the board is best effort */
       }
     }
     load()
-    const ch = supabase
-      .channel(`lb-${sessionId}-${topicKey}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'gift_transactions', filter: `session_id=eq.${sessionId}` }, load)
-      .subscribe()
-    return () => { live = false; supabase.removeChannel(ch) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const timer = setInterval(load, 10000)
+    return () => {
+      live = false
+      clearInterval(timer)
+    }
   }, [sessionId, topicKey])
 
   return rows

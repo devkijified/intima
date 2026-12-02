@@ -17,7 +17,7 @@ export interface GiftCatalogItem {
 }
 
 /** One gift event as the FX engine consumes it (built from a
- * gift_transactions realtime row plus the resolved catalog entry). */
+ * server 'gift' data packet plus the resolved catalog entry). */
 export interface GiftFxEvent {
   id: string
   giftId: string

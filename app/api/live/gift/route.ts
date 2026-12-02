@@ -1,19 +1,80 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
+import { DataPacket_Kind, RoomServiceClient } from 'livekit-server-sdk';
+import { LIVE_COPY } from '@/lib/live/copy';
 
 /**
  * POST /api/live/gift
- * Sends a gift during a live stream. Body: { sessionId, giftId }.
+ * Sends a gift during a live stream. Body:
+ * { sessionId, giftId, qty?, recipientId?, idempotencyKey, anonymous? }.
  *
- * Server-side, atomic:
- * 1. Verify session is live and sender is not the host.
- * 2. Look up gift cost from gift_catalog.
- * 3. Check sender coin balance, deduct.
- * 4. Credit host earnings (minus platform cut from platform_settings).
- * 5. Write the gift_transactions ledger row.
- * 6. Broadcast via Supabase Realtime (client subscribes to the table).
+ * The money moves inside public.send_live_gift (migration 093):
+ * one Postgres transaction debits the sender, writes the
+ * gift_transactions row, credits the recipient, and updates
+ * gifter stats, goals, and fan points. This route authenticates,
+ * calls the function with the USER client (so auth.uid() inside
+ * the function is the sender, never a body field), maps its error
+ * codes to friendly sentences, then broadcasts the gift packet to
+ * the room over the LiveKit data channel, topic 'gift'. The
+ * broadcast is best effort: the money has already moved, so a
+ * failed packet never fails the request.
  */
+
+interface GiftResult {
+  transaction_id: string;
+  gift_id: string;
+  qty: number;
+  total_coins: number;
+  platform_coins: number;
+  host_coins: number;
+  recipient_id: string;
+  combo_id: string | null;
+  anonymous: boolean;
+  sender_balance: number | null;
+  gifter_lifetime_coins: number | null;
+  gifter_level: number | null;
+  gifter_tier: string | null;
+  fan_points: number | null;
+  fan_level: number | null;
+  goal?: unknown;
+  idempotent_replay?: boolean;
+}
+
+function mapGiftError(message: string): { status: number; error: string } {
+  if (message.includes('insufficient_balance')) {
+    return { status: 402, error: LIVE_COPY.notEnoughCoins };
+  }
+  if (message.includes('banned')) {
+    return { status: 403, error: LIVE_COPY.banned };
+  }
+  if (message.includes('safety_hold')) {
+    return { status: 403, error: LIVE_COPY.safetyHold };
+  }
+  if (message.includes('session_not_live')) {
+    return { status: 404, error: 'Stream is not live' };
+  }
+  if (message.includes('gift_unavailable')) {
+    return { status: 404, error: 'Gift not found' };
+  }
+  if (message.includes('no_access')) {
+    return { status: 403, error: 'You do not have access to this live.' };
+  }
+  if (message.includes('cannot_gift_self')) {
+    return { status: 400, error: 'You cannot send a gift to yourself.' };
+  }
+  if (message.includes('bad_recipient')) {
+    return { status: 400, error: 'That Companion is not presenting in this live.' };
+  }
+  if (message.includes('bad_qty')) {
+    return { status: 400, error: 'Quantity must be between 1 and 99.' };
+  }
+  if (message.includes('not_signed_in')) {
+    return { status: 401, error: 'Sign in required' };
+  }
+  return { status: 500, error: 'Gift failed' };
+}
+
 export async function POST(req: NextRequest) {
   try {
     const supabase = createClient();
@@ -22,111 +83,142 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
     }
 
-    const { sessionId, giftId } = await req.json();
+    const body = await req.json().catch(() => ({}));
+    const sessionId = body.sessionId as string | undefined;
+    const giftId = body.giftId as string | undefined;
     if (!sessionId || !giftId) {
       return NextResponse.json({ error: 'sessionId and giftId required' }, { status: 400 });
     }
+    const qtyRaw = Number(body.qty ?? 1);
+    const qty = Number.isFinite(qtyRaw) ? Math.floor(qtyRaw) : NaN;
+    if (!Number.isInteger(qty) || qty < 1 || qty > 99) {
+      return NextResponse.json({ error: 'Quantity must be between 1 and 99.' }, { status: 400 });
+    }
+    const recipientId =
+      typeof body.recipientId === 'string' && body.recipientId ? body.recipientId : null;
+    // One key per tap from the client; a server fallback keeps
+    // older clients safe (their retries just are not deduplicated).
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' && body.idempotencyKey
+        ? body.idempotencyKey
+        : crypto.randomUUID();
+
+    // Anonymous: the body's choice wins; when the client does not
+    // send one, the sender's saved gift_anonymous preference is
+    // the default.
+    let anonymous: boolean;
+    if (typeof body.anonymous === 'boolean') {
+      anonymous = body.anonymous;
+    } else {
+      const { data: prof } = await supabase
+        .from('profiles')
+        .select('gift_anonymous')
+        .eq('id', user.id)
+        .maybeSingle();
+      anonymous = (prof as { gift_anonymous?: boolean } | null)?.gift_anonymous ?? false;
+    }
+
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('send_live_gift', {
+      p_session: sessionId,
+      p_gift: giftId,
+      p_qty: qty,
+      p_recipient: recipientId,
+      p_key: idempotencyKey,
+      p_anonymous: anonymous,
+    });
+    if (rpcErr) {
+      const mapped = mapGiftError(String(rpcErr.message ?? ''));
+      if (mapped.status === 500) console.error('[live/gift]', rpcErr);
+      return NextResponse.json({ error: mapped.error }, { status: mapped.status });
+    }
+    const result = rpcData as unknown as GiftResult;
 
     const service = createServiceClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY!
     );
 
-    // Session must be live.
-    const { data: session } = await service
-      .from('live_sessions')
-      .select('id, provider_id, status')
-      .eq('id', sessionId)
-      .single();
-    if (!session || session.status !== 'live') {
-      return NextResponse.json({ error: 'Stream is not live' }, { status: 404 });
+    // Display data for the packet and the response: resolved on
+    // the server, never trusted from the request body.
+    const [{ data: gift }, { data: sender }, { data: session }] = await Promise.all([
+      service
+        .from('gift_catalog')
+        .select('id, name, emoji, tier')
+        .eq('id', giftId)
+        .maybeSingle(),
+      service
+        .from('profiles')
+        .select('display_name')
+        .eq('id', user.id)
+        .maybeSingle(),
+      service
+        .from('live_sessions')
+        .select('livekit_room')
+        .eq('id', sessionId)
+        .maybeSingle(),
+    ]);
+    const senderName =
+      (sender as { display_name?: string } | null)?.display_name ?? 'Someone';
+
+    // Broadcast the gift to the room. Server-sent data packets
+    // arrive with no participant, which is how clients know the
+    // packet is authoritative.
+    let broadcast = false;
+    try {
+      const lkUrl = process.env.LIVEKIT_URL ?? '';
+      const host = lkUrl.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
+      const svc = new RoomServiceClient(
+        host,
+        process.env.LIVEKIT_API_KEY!,
+        process.env.LIVEKIT_API_SECRET!
+      );
+      const roomName =
+        (session as { livekit_room?: string | null } | null)?.livekit_room ||
+        `intima-live-${sessionId}`;
+      const packet = {
+        topic: 'gift',
+        id: result.transaction_id,
+        combo: result.combo_id,
+        qty: result.qty,
+        giftId,
+        coins: result.total_coins,
+        fromId: user.id,
+        fromName: senderName,
+        fromTier: result.gifter_tier,
+        fromLevel: result.gifter_level,
+        anon: result.anonymous,
+        to: result.recipient_id,
+        totals: {
+          total: result.total_coins,
+          hostCoins: result.host_coins,
+          platformCoins: result.platform_coins,
+          lifetimeCoins: result.gifter_lifetime_coins,
+          level: result.gifter_level,
+        },
+        goal: result.goal ?? null,
+      };
+      await svc.sendData(
+        roomName,
+        new TextEncoder().encode(JSON.stringify(packet)),
+        DataPacket_Kind.RELIABLE,
+        { topic: 'gift' }
+      );
+      broadcast = true;
+    } catch (e) {
+      console.error('[live/gift] broadcast failed', e);
     }
-    if (session.provider_id === user.id) {
-      return NextResponse.json({ error: 'Hosts cannot gift themselves' }, { status: 400 });
-    }
-
-    // Gift must exist and be active.
-    const { data: gift } = await service
-      .from('gift_catalog')
-      .select('id, name, emoji, coin_cost, tier')
-      .eq('id', giftId)
-      .eq('is_active', true)
-      .single();
-    if (!gift) {
-      return NextResponse.json({ error: 'Gift not found' }, { status: 404 });
-    }
-
-    // Platform cut (default 50%, TikTok-style).
-    const { data: settings } = await service
-      .from('platform_settings')
-      .select('value')
-      .eq('key', 'gift_platform_cut_pct')
-      .maybeSingle();
-    const cutPct = Number(settings?.value ?? 50);
-    const hostEarnings = Math.floor(gift.coin_cost * (100 - cutPct) / 100);
-
-    // Atomic deduct: one statement, balance-checked in the database, so
-    // concurrent requests cannot double-spend. The ledger ref is null
-    // here because the gift transaction row does not exist yet; the
-    // host credit below carries the transaction id as its ref.
-    const { data: spent, error: spendErr } = await service.rpc('spend_coins', {
-      p_user_id: user.id,
-      p_amount: gift.coin_cost,
-      p_kind: 'gift_send',
-      p_ref: null,
-      p_meta: {},
-    });
-    if (spendErr) {
-      if (String(spendErr.message).includes('insufficient_balance')) {
-        return NextResponse.json(
-          { error: 'Not enough coins', cost: gift.coin_cost },
-          { status: 402 }
-        );
-      }
-      throw spendErr;
-    }
-    const newSenderBalance = Array.isArray(spent) ? spent[0]?.new_balance : (spent as any)?.new_balance;
-
-    // Ledger row (clients subscribe to this table for live gift events).
-    const { data: tx, error: txErr } = await service
-      .from('gift_transactions')
-      .insert({
-        session_id: sessionId,
-        sender_id: user.id,
-        host_id: session.provider_id,
-        gift_id: gift.id,
-        coin_cost: gift.coin_cost,
-        host_earnings_coins: hostEarnings,
-      })
-      .select('id, created_at')
-      .single();
-    if (txErr) throw txErr;
-
-    // Credit host via the ledger, keyed by the gift transaction id.
-    if (hostEarnings > 0) {
-      const { error: creditErr } = await service.rpc('credit_coins', {
-        p_user_id: session.provider_id,
-        p_amount: hostEarnings,
-        p_kind: 'gift_receive',
-        p_ref: tx.id,
-        p_meta: {},
-      });
-      if (creditErr) throw creditErr;
-    }
-
-    // Sender display name for the animation.
-    const { data: sender } = await service
-      .from('profiles')
-      .select('display_name')
-      .eq('id', user.id)
-      .single();
 
     return NextResponse.json({
       success: true,
-      transactionId: tx.id,
-      gift: { id: gift.id, name: gift.name, emoji: gift.emoji, tier: gift.tier },
-      senderName: sender?.display_name ?? 'Someone',
-      newBalance: newSenderBalance ?? null,
+      transactionId: result.transaction_id,
+      gift: gift
+        ? { id: gift.id, name: gift.name, emoji: gift.emoji, tier: gift.tier }
+        : { id: giftId, name: giftId, emoji: '', tier: 'basic' },
+      qty: result.qty,
+      totalCoins: result.total_coins,
+      senderName,
+      newBalance: result.sender_balance ?? null,
+      broadcast,
     });
   } catch (e) {
     console.error('[live/gift]', e);

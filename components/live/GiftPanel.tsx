@@ -42,6 +42,19 @@ function writeList(key: string, list: string[]) {
   }
 }
 
+/** One idempotency key per send tap: if a request is retried or
+ * double-fired, the server charges once and replays the result. */
+function newIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+  } catch {
+    /* fall through to the local generator */
+  }
+  return Math.random().toString(36).slice(2) + Date.now().toString(36)
+}
+
 /**
  * The gift store sheet, modelled on TikTok LIVE's gift panel: a
  * bottom sheet over the room (the video stays visible above it),
@@ -80,7 +93,7 @@ export function GiftPanel({
   sendingId: string | null
   initialGiftId?: string | null
   initialView?: 'gifts' | 'packages'
-  onSend: (gift: GiftCatalogItem) => Promise<GiftSendResult>
+  onSend: (gift: GiftCatalogItem, idempotencyKey: string) => Promise<GiftSendResult>
   onComboSummary: (gift: GiftCatalogItem, count: number) => void
   onBuyCoinsStart: (giftId: string | null) => void
   onBalanceRefresh?: () => Promise<number | null>
@@ -166,7 +179,7 @@ export function GiftPanel({
       flagInsufficient(gift)
       return
     }
-    const result = await onSend(gift)
+    const result = await onSend(gift, newIdempotencyKey())
     if (result === 'topup') {
       flagInsufficient(gift)
       return

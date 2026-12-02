@@ -12,7 +12,7 @@ import { FanBadge } from '@/components/social/FanBadge'
 import { GiftFxLayer, type GiftFxHandle } from '@/components/live/GiftFx'
 import { GiftPanel, type GiftSendResult } from '@/components/live/GiftPanel'
 import GiftObjectIcon from '@/components/live/GiftObjectIcon'
-import type { GiftCatalogItem, GiftFxEvent } from '@/components/live/giftTypes'
+import type { GiftCatalogItem } from '@/components/live/giftTypes'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Room, RoomEvent, Track, RemoteTrack, RemoteParticipant, VideoQuality, VideoPresets, ConnectionQuality, DisconnectReason, createLocalVideoTrack, createLocalAudioTrack, type LocalVideoTrack, type LocalAudioTrack, type RemoteTrackPublication, type TrackPublishOptions, type TrackPublication, type Participant } from 'livekit-client'
@@ -87,10 +87,9 @@ interface FloatingHeart {
   x: number
 }
 
-type GiftEvent = GiftFxEvent
-
 const CHAT_TOPIC = 'chat'
 const LIKE_TOPIC = 'likes'
+const GIFT_TOPIC = 'gift'
 const CHAT_MAX = 60
 
 function uid(): string {
@@ -208,9 +207,14 @@ export default function StreamRoomPage() {
   const [balance, setBalance] = useState<number | null>(null)
   const [sendingGift, setSendingGift] = useState<string | null>(null)
 
-  // Gift FX engine (components/live/GiftFx.tsx): the realtime feed
-  // pushes events into it; it owns all tier queues and rendering.
+  // Gift FX engine (components/live/GiftFx.tsx): the server gift
+  // packets push events into it; it owns all tier queues and rendering.
   const fxRef = useRef<GiftFxHandle>(null)
+  // The full catalog (retired gifts included) for resolving gift
+  // packets, and the set of gift transactions already animated, so
+  // a packet heard on two connections animates once.
+  const fullCatalogRef = useRef<GiftItem[]>([])
+  const seenGiftFxRef = useRef<Set<string>>(new Set())
   const [hostGiftMenu, setHostGiftMenu] = useState<Record<string, string>>({})
   const [giftReturnId, setGiftReturnId] = useState<string | null>(null)
   const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set())
@@ -524,6 +528,51 @@ export default function StreamRoomPage() {
           id?: string
           level?: number
           n?: number
+          giftId?: string
+          qty?: number
+          coins?: number
+          combo?: string | null
+          fromId?: string
+          fromName?: string
+          fromTier?: string | null
+          anon?: boolean
+          to?: string
+        }
+        if (parsed.topic === GIFT_TOPIC) {
+          // Gift packets are server-authored only: LiveKit delivers
+          // data sent through the server API with no participant, so
+          // a gift packet carrying a participant is a client forgery
+          // and is dropped. The money already moved inside
+          // send_live_gift; this packet only drives the animation
+          // and the witness line.
+          if (participant) return
+          const gift = fullCatalogRef.current.find((g) => g.id === parsed.giftId)
+          if (!gift) return
+          const senderName = parsed.anon ? 'Anonymous' : (parsed.fromName ?? 'Someone')
+          const totalCoins = typeof parsed.coins === 'number' ? parsed.coins : gift.coin_cost
+          const qty = typeof parsed.qty === 'number' && parsed.qty > 1 ? Math.floor(parsed.qty) : 1
+          if (parsed.id && !seenGiftFxRef.current.has(parsed.id)) {
+            seenGiftFxRef.current.add(parsed.id)
+            fxRef.current?.push({
+              id: parsed.id,
+              giftId: gift.id,
+              name: gift.name,
+              emoji: gift.emoji,
+              animTier: gift.anim_tier ?? 'float',
+              coinCost: totalCoins,
+              senderId: parsed.fromId ?? '',
+              senderName,
+            })
+          }
+          pushMessage({
+            id: `gift-${parsed.id ?? uid()}`,
+            name: senderName,
+            body: `sent ${gift.name}${qty > 1 ? ` ×${qty}` : ''} · ${totalCoins.toLocaleString()} coins (${ngnForCoins(totalCoins)})`,
+            mine: !!parsed.fromId && parsed.fromId === myIdRef.current,
+            senderId: parsed.fromId,
+            gift: true,
+          })
+          return
         }
         if (parsed.topic === LIKE_TOPIC) {
           const n = Math.min(Math.max(Math.floor(parsed.n ?? 1), 1), 20)
@@ -1280,72 +1329,20 @@ export default function StreamRoomPage() {
         supabase.from('coin_balances').select('balance').eq('user_id', user.id).maybeSingle(),
       ])
       if (!cancelled) {
+        fullCatalogRef.current = (gifts ?? []) as GiftItem[]
         setCatalog(((gifts ?? []) as GiftItem[]).filter((g) => g.is_active !== false))
         setBalance(bal?.balance ?? 0)
       }
 
-      // 5. Realtime gift feed for this session.
+      // 5. Gift events arrive as server-sent data packets on the
+      // LiveKit channel (topic 'gift', handled in handleDataPacket):
+      // the money moves inside send_live_gift and the route
+      // broadcasts after it commits, so there is no per-viewer
+      // gift_transactions subscription or profile lookup any more.
       if (cancelled) {
         room.disconnect()
         return
       }
-      const channel = supabase
-        .channel(`gifts-${id}`)
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'gift_transactions',
-            filter: `session_id=eq.${id}`,
-          },
-          async (payload) => {
-            const row = payload.new as {
-              id: string
-              gift_id: string
-              sender_id: string
-            }
-            const gift = (gifts ?? []).find((g: GiftItem) => g.id === row.gift_id)
-            if (!gift) return
-            let senderName = 'Someone'
-            if (row.sender_id === user.id) {
-              senderName = 'You'
-            } else {
-              const { data: sender } = await supabase
-                .from('profiles')
-                .select('display_name')
-                .eq('id', row.sender_id)
-                .maybeSingle()
-              if (sender?.display_name) senderName = sender.display_name
-            }
-            const evt: GiftEvent = {
-              id: row.id,
-              giftId: gift.id,
-              emoji: gift.emoji,
-              name: gift.name,
-              animTier: gift.anim_tier ?? 'float',
-              coinCost: gift.coin_cost,
-              senderId: row.sender_id,
-              senderName,
-            }
-            fxRef.current?.push(evt)
-            // Witness line for every gift: rendered locally on every
-            // client from this same realtime row, styled as a gold
-            // gift chip in the comment feed (TikTok-style), with no
-            // extra packets on the wire.
-            {
-              pushMessage({
-                id: `gift-${row.id}`,
-                name: senderName,
-                body: `sent ${gift.name} · ${gift.coin_cost.toLocaleString()} coins (${ngnForCoins(gift.coin_cost)})`,
-                mine: row.sender_id === user.id,
-                senderId: row.sender_id,
-                gift: true,
-              })
-            }
-          }
-        )
-        .subscribe()
 
       // 6. Realtime chat deletions + live session settings (pin, slow
       // mode). Deletions are recorded server-side by /api/live/moderate
@@ -1381,7 +1378,6 @@ export default function StreamRoomPage() {
         .subscribe()
 
       return () => {
-        supabase.removeChannel(channel)
         supabase.removeChannel(delChannel)
       }
     }
@@ -1784,30 +1780,44 @@ export default function StreamRoomPage() {
   // serialized (no double charge path) while honouring the tap.
   const queuedGiftRef = useRef<{
     gift: GiftItem
+    key?: string
     resolve: (r: GiftSendResult) => void
   } | null>(null)
   const sendGiftTracked = useCallback(
-    async (gift: GiftItem): Promise<GiftSendResult> => {
+    async (gift: GiftItem, idempotencyKey?: string): Promise<GiftSendResult> => {
       if (sendingGiftRef.current) {
         if (queuedGiftRef.current) return 'fail'
         return new Promise<GiftSendResult>((resolve) => {
-          queuedGiftRef.current = { gift, resolve }
+          queuedGiftRef.current = { gift, key: idempotencyKey, resolve }
         })
       }
       sendingGiftRef.current = gift.id
       setSendingGift(gift.id)
       try {
+        // One key per tap (the panel generates it; other send paths
+        // fall back to a fresh one here), so a retried or replayed
+        // request charges once.
+        const key =
+          idempotencyKey ??
+          (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : uid())
         const res = await fetch('/api/live/gift', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: id, giftId: gift.id }),
+          body: JSON.stringify({ sessionId: id, giftId: gift.id, idempotencyKey: key }),
         })
         if (res.status === 402) {
           return 'topup'
         }
         if (!res.ok) return 'fail'
-        setBalance((b) => (b === null ? b : Math.max(0, b - gift.coin_cost)))
-        // The realtime feed echoes our own gift back as the animation.
+        const data = (await res.json().catch(() => null)) as { newBalance?: number | null } | null
+        if (data && typeof data.newBalance === 'number') {
+          setBalance(data.newBalance)
+        } else {
+          setBalance((b) => (b === null ? b : Math.max(0, b - gift.coin_cost)))
+        }
+        // The server gift packet echoes our own gift back as the animation.
         return 'ok'
       } catch {
         return 'fail'
@@ -1817,7 +1827,7 @@ export default function StreamRoomPage() {
         const queued = queuedGiftRef.current
         queuedGiftRef.current = null
         if (queued) {
-          void sendGiftTrackedRef.current(queued.gift).then(queued.resolve)
+          void sendGiftTrackedRef.current(queued.gift, queued.key).then(queued.resolve)
         }
       }
     },
