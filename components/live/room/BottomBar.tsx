@@ -43,6 +43,7 @@ export function BottomBar({ draft, onDraftChange, onSend, showEmoji, onToggleEmo
 
   return (
     <div
+      data-no-pager-swipe={true}
       className="absolute inset-x-0 bottom-0 z-20 lg:hidden"
       style={{ transform: kbLift > 0 ? `translateY(-${kbLift}px)` : undefined }}
     >

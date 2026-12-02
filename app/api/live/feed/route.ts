@@ -1,0 +1,322 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { createClient } from '@/lib/supabase/server';
+import { serviceDb } from '@/lib/supabase/service';
+
+/**
+ * GET /api/live/feed?cursor=&around=
+ * The ranked live-room feed the LivePager swipes through.
+ *
+ * Ranking, in order: featured or actively boosted companions
+ * first (boosts is the paid placement table from migration 027;
+ * a boost whose window is running counts here), then rooms in a
+ * live PK match, then hosts the caller follows, then viewer
+ * count, then newest. Only rooms the caller may at least look at
+ * are listed: bans (live_bans, migration 092) and per-session
+ * moderation blocks (stream_moderation action 'block') hide a
+ * room entirely, while gated rooms (fans, ticket, paid) appear
+ * as locked posters the caller can buy or join into from the
+ * room page itself.
+ *
+ * Access kind and the locked flag mirror the token route and
+ * lib/live/access exactly: fans admits the host, an accepted
+ * co-host, an appointed moderator, or an effective subscriber;
+ * any other room admits the host, a co-host, a subscriber, a
+ * ticket holder, anyone when the session is public or free, or
+ * an active connection holder.
+ *
+ * ?cursor= is an opaque offset into the ranked list. ?around=
+ * returns the window that contains that session (deep links),
+ * positioned a few rooms before it so swiping up and down both
+ * have somewhere to go.
+ */
+
+const PAGE_SIZE = 20;
+/** Ranking happens in code, so the candidate set is capped. */
+const FETCH_CAP = 300;
+
+type AccessKind = 'open' | 'ticket' | 'fans' | 'paid';
+
+interface SessionRow {
+  id: string;
+  provider_id: string;
+  title: string;
+  is_public: boolean;
+  price_ngn: number;
+  access_mode: string | null;
+  ticket_coins: number | null;
+  viewer_count: number;
+  like_count: number | string;
+  featured: boolean;
+  teaser_url: string | null;
+  created_at: string;
+}
+
+function encodeCursor(offset: number): string {
+  return Buffer.from(String(offset), 'utf8').toString('base64url');
+}
+
+function decodeCursor(raw: string | null): number {
+  if (!raw) return 0;
+  try {
+    const n = Number.parseInt(Buffer.from(raw, 'base64url').toString('utf8'), 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const supabase = createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+    }
+
+    const service = serviceDb();
+    const around = req.nextUrl.searchParams.get('around');
+    const cursorOffset = decodeCursor(req.nextUrl.searchParams.get('cursor'));
+    const nowIso = new Date().toISOString();
+
+    const [
+      { data: sessionRows },
+      { data: followRows },
+      { data: battleRows },
+      { data: boostRows },
+      { data: banRows },
+      { data: modBlockRows },
+    ] = await Promise.all([
+      service
+        .from('live_sessions')
+        .select(
+          'id, provider_id, title, is_public, price_ngn, access_mode, ticket_coins, viewer_count, like_count, featured, teaser_url, created_at'
+        )
+        .eq('status', 'live')
+        .order('created_at', { ascending: false })
+        .limit(FETCH_CAP),
+      service
+        .from('broadcast_follows')
+        .select('provider_id')
+        .eq('follower_id', user.id),
+      service
+        .from('pk_battles')
+        .select('session_a, session_b')
+        .eq('status', 'active')
+        .gt('ends_at', nowIso),
+      service
+        .from('boosts')
+        .select('provider_id')
+        .lte('starts_at', nowIso)
+        .gt('ends_at', nowIso),
+      service
+        .from('live_bans')
+        .select('host_id, scope, session_id')
+        .eq('user_id', user.id),
+      service
+        .from('stream_moderation')
+        .select('session_id')
+        .eq('user_id', user.id)
+        .eq('action', 'block'),
+    ]);
+
+    const followedHosts = new Set(
+      (followRows ?? []).map((r: { provider_id: string }) => r.provider_id)
+    );
+    const matchSessions = new Set<string>();
+    for (const b of (battleRows ?? []) as { session_a: string; session_b: string }[]) {
+      matchSessions.add(b.session_a);
+      matchSessions.add(b.session_b);
+    }
+    const boostedHosts = new Set(
+      (boostRows ?? []).map((r: { provider_id: string }) => r.provider_id)
+    );
+    const bannedHosts = new Set<string>();
+    const bannedSessions = new Set<string>();
+    for (const b of (banRows ?? []) as {
+      host_id: string;
+      scope: string;
+      session_id: string | null;
+    }[]) {
+      if (b.scope === 'all') bannedHosts.add(b.host_id);
+      else if (b.session_id) bannedSessions.add(b.session_id);
+    }
+    const modBlockedSessions = new Set(
+      (modBlockRows ?? []).map((r: { session_id: string }) => r.session_id)
+    );
+
+    const visible = ((sessionRows ?? []) as SessionRow[]).filter(
+      (s) =>
+        !bannedHosts.has(s.provider_id) &&
+        !bannedSessions.has(s.id) &&
+        !modBlockedSessions.has(s.id)
+    );
+
+    const ranked = [...visible].sort((a, b) => {
+      const tierA = a.featured || boostedHosts.has(a.provider_id) ? 0 : 1;
+      const tierB = b.featured || boostedHosts.has(b.provider_id) ? 0 : 1;
+      if (tierA !== tierB) return tierA - tierB;
+      const matchA = matchSessions.has(a.id) ? 0 : 1;
+      const matchB = matchSessions.has(b.id) ? 0 : 1;
+      if (matchA !== matchB) return matchA - matchB;
+      const followA = followedHosts.has(a.provider_id) ? 0 : 1;
+      const followB = followedHosts.has(b.provider_id) ? 0 : 1;
+      if (followA !== followB) return followA - followB;
+      if (b.viewer_count !== a.viewer_count) return b.viewer_count - a.viewer_count;
+      return b.created_at.localeCompare(a.created_at);
+    });
+
+    // The window: ?around= centres the deep-linked session a few
+    // rooms in; otherwise the cursor offset rules.
+    let start = cursorOffset;
+    if (around) {
+      const idx = ranked.findIndex((s) => s.id === around);
+      if (idx >= 0) {
+        start = Math.max(0, Math.min(idx - 4, ranked.length - PAGE_SIZE));
+      }
+    }
+    if (start > ranked.length) start = Math.max(0, ranked.length - PAGE_SIZE);
+    const page = ranked.slice(start, start + PAGE_SIZE);
+    const nextCursor =
+      start + PAGE_SIZE < ranked.length ? encodeCursor(start + PAGE_SIZE) : null;
+
+    if (page.length === 0) {
+      return NextResponse.json({ rooms: [], nextCursor: null });
+    }
+
+    // Host display + the caller's keys into just this page's
+    // rooms, batched: profiles, effective subscriptions,
+    // connections, tickets, co-host and moderator rows.
+    const hostIds = [...new Set(page.map((s) => s.provider_id))];
+    const pageIds = page.map((s) => s.id);
+    const [
+      { data: profiles },
+      { data: subs },
+      { data: conns },
+      { data: tickets },
+      { data: cohosts },
+      { data: mods },
+    ] = await Promise.all([
+      service
+        .from('profiles')
+        .select('id, display_name, full_name, avatar_url')
+        .in('id', hostIds),
+      service
+        .from('subscriptions')
+        .select('provider_id, status, current_period_end')
+        .eq('subscriber_id', user.id)
+        .in('provider_id', hostIds),
+      service
+        .from('connections')
+        .select('provider_id')
+        .eq('client_id', user.id)
+        .eq('status', 'active')
+        .in('provider_id', hostIds),
+      service
+        .from('live_tickets')
+        .select('session_id')
+        .eq('user_id', user.id)
+        .in('session_id', pageIds),
+      service
+        .from('live_cohosts')
+        .select('session_id')
+        .eq('cohost_id', user.id)
+        .eq('status', 'accepted')
+        .in('session_id', pageIds),
+      service
+        .from('stream_moderators')
+        .select('session_id')
+        .eq('moderator_id', user.id)
+        .in('session_id', pageIds),
+    ]);
+
+    const profileById = new Map(
+      (
+        (profiles ?? []) as {
+          id: string;
+          display_name: string | null;
+          full_name: string | null;
+          avatar_url: string | null;
+        }[]
+      ).map((p) => [p.id, p])
+    );
+    const nowMs = Date.now();
+    const subscriberHosts = new Set(
+      (
+        (subs ?? []) as {
+          provider_id: string;
+          status: string;
+          current_period_end: string;
+        }[]
+      )
+        .filter(
+          (s) =>
+            s.status === 'active' ||
+            (s.status === 'cancelled' &&
+              new Date(s.current_period_end).getTime() > nowMs)
+        )
+        .map((s) => s.provider_id)
+    );
+    const connectionHosts = new Set(
+      (conns ?? []).map((c: { provider_id: string }) => c.provider_id)
+    );
+    const ticketSessions = new Set(
+      (tickets ?? []).map((t: { session_id: string }) => t.session_id)
+    );
+    const cohostSessions = new Set(
+      (cohosts ?? []).map((c: { session_id: string }) => c.session_id)
+    );
+    const moderatorSessions = new Set(
+      (mods ?? []).map((m: { session_id: string }) => m.session_id)
+    );
+
+    const rooms = page.map((s) => {
+      const profile = profileById.get(s.provider_id);
+      const hostName = profile?.display_name || profile?.full_name || 'Companion';
+      const hostAvatar = profile?.avatar_url ?? null;
+      const ticketCoins = s.ticket_coins ?? 0;
+      const access: AccessKind =
+        s.access_mode === 'fans'
+          ? 'fans'
+          : ticketCoins > 0
+            ? 'ticket'
+            : !s.is_public && (s.price_ngn ?? 0) > 0
+              ? 'paid'
+              : 'open';
+      const isHost = s.provider_id === user.id;
+      const isSubscriber = subscriberHosts.has(s.provider_id);
+      const entered =
+        isHost ||
+        cohostSessions.has(s.id) ||
+        (access === 'fans'
+          ? moderatorSessions.has(s.id) || isSubscriber
+          : isSubscriber ||
+            ticketSessions.has(s.id) ||
+            s.is_public ||
+            (s.price_ngn ?? 0) <= 0 ||
+            connectionHosts.has(s.provider_id));
+      return {
+        id: s.id,
+        title: s.title,
+        hostId: s.provider_id,
+        hostName,
+        hostAvatar,
+        viewerCount: s.viewer_count,
+        likeCount: Number(s.like_count ?? 0) || 0,
+        featured: s.featured,
+        access,
+        ticketCoins: access === 'ticket' ? ticketCoins : null,
+        priceNgn: access === 'paid' ? s.price_ngn : null,
+        locked: !entered,
+        poster: s.teaser_url || hostAvatar,
+        host: isHost,
+      };
+    });
+
+    return NextResponse.json({ rooms, nextCursor });
+  } catch (e) {
+    console.error('[live/feed]', e);
+    return NextResponse.json({ error: 'Could not load the live feed' }, { status: 500 });
+  }
+}

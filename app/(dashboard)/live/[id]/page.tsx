@@ -10,6 +10,9 @@ import { ChatFeed, ChatFeedRow } from '@/components/live/room/ChatFeed'
 import { BottomBar } from '@/components/live/room/BottomBar'
 import { StageVideo } from '@/components/live/room/StageVideo'
 import { useFollow } from '@/components/live/room/useFollow'
+import { EndedScreen } from '@/components/live/room/EndedScreen'
+import { LivePager } from '@/components/live/feed/LivePager'
+import { setPagerLocked } from '@/lib/live/pagerBus'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
 import { isPreviewIdentity, countRealIdentities } from '@/lib/live/preview'
 import { AWAY_GRACE_SECONDS, pronounsForGender, formatCountdown } from '@/lib/live/hostAway'
@@ -107,12 +110,37 @@ function uid(): string {
 
 /* --------------------------------- component ------------------------------- */
 
+/**
+ * The page: viewers get the room wrapped in the LivePager (the
+ * TikTok swipe between rooms, Phase 1.1); the host presenting
+ * from the studio (?host=1) gets the bare room, because she
+ * never swipes away from her own stage. Whether a viewer is
+ * looking at her own room is judged inside the pager from the
+ * feed, which idles its gesture there.
+ */
 export default function StreamRoomPage() {
+  const params = useParams()
+  const initialId = params.id as string
+  const [wantsHost] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('host') === '1'
+  )
+  if (wantsHost) return <LiveRoomView sessionId={initialId} />
+  return (
+    <LivePager
+      initialSessionId={initialId}
+      renderRoom={(sid) => <LiveRoomView key={sid} sessionId={sid} />}
+    />
+  )
+}
+
+function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const params = useParams()
   const router = useRouter()
   const dock = useDock()
   const supabase = createClient()
-  const id = params.id as string
+  const id = sessionId ?? (params.id as string)
 
   // The full room takes over from the floating dock: if this session
   // is docked, undock it (the dock's own connection closes).
@@ -194,9 +222,6 @@ export default function StreamRoomPage() {
   // ambient feedback; the burst is the tapper's own.
   const [bursts, setBursts] = useState<{ id: number; x: number; y: number; tilt: number }[]>([])
   const burstIdRef = useRef(0)
-  // Swipe-up-to-next-live: transient feedback when there is no
-  // next room, and the one-time discovery hint.
-  const [nextMsg, setNextMsg] = useState<string | null>(null)
   const [myName, setMyName] = useState('Guest')
 
   const [giftOpen, setGiftOpen] = useState(false)
@@ -796,62 +821,27 @@ export default function StreamRoomPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
-  // Swipe up on the stage jumps to the next live room (the
-  // discovery list above, newest first): the TikTok feed habit,
-  // for viewers. Native listeners, the lightbox lesson: React
-  // synthetic touch props proved unreliable under real touch.
-  // The host never swipes away from her own room, and the
-  // gesture stands down while any sheet or panel is open.
-  const railStreamsRef = useRef(railStreams)
-  railStreamsRef.current = railStreams
-  const amHostRef = useRef(false)
-  amHostRef.current = !!myId && !!hostId && myId === hostId
+  // Pager lock: the swipe between rooms belongs to the
+  // LivePager now (components/live/feed/LivePager). The room's
+  // part is only to say when the gesture must stand down: while
+  // the room is not fully live on stage, and while any sheet,
+  // panel, invite or modal is open over it. Reported on the
+  // pager bus (lib/live/pagerBus); with no pager mounted (the
+  // host's own entry) the report simply has no listener.
+  const pagerLocked =
+    phase !== 'live' ||
+    giftOpen ||
+    panelOpen ||
+    modTarget !== null ||
+    cohostInvite !== null ||
+    audienceOpen ||
+    companionOpen ||
+    moreOpen ||
+    showConnectModal ||
+    showLiveEmoji
   useEffect(() => {
-    const el = stageRef.current
-    if (!el || giftOpen || panelOpen || modTarget || cohostInvite) return
-    let startX = 0
-    let startY = 0
-    let startT = 0
-    let tracking = false
-    const onStart = (e: TouchEvent) => {
-      const t = e.changedTouches[0]
-      const target = e.target as HTMLElement | null
-      if (!t || amHostRef.current || (target && target.closest('button, a, input, textarea, select'))) {
-        tracking = false
-        return
-      }
-      startX = t.clientX
-      startY = t.clientY
-      startT = Date.now()
-      tracking = true
-    }
-    const onEnd = (e: TouchEvent) => {
-      if (!tracking) return
-      tracking = false
-      const t = e.changedTouches[0]
-      if (!t || Date.now() - startT > 700) return
-      const dx = t.clientX - startX
-      const dy = t.clientY - startY
-      if (dy > -70 || Math.abs(dy) < Math.abs(dx) * 1.4) return
-      const next = railStreamsRef.current[0]
-      if (next) {
-        router.push(`/live/${next.id}`)
-      } else {
-        setNextMsg('No other companions are live right now')
-        window.setTimeout(() => setNextMsg(null), 2600)
-      }
-    }
-    el.addEventListener('touchstart', onStart, { passive: true })
-    el.addEventListener('touchend', onEnd)
-    return () => {
-      el.removeEventListener('touchstart', onStart)
-      el.removeEventListener('touchend', onEnd)
-    }
-    // phase is a dependency on purpose: the stage element only
-    // exists once the room is live (the loading phase renders a
-    // different tree), so the listeners must re-attach when the
-    // stage first mounts.
-  }, [phase, giftOpen, panelOpen, modTarget, cohostInvite, router])
+    setPagerLocked(pagerLocked)
+  }, [pagerLocked])
 
   // Rail chat follows new comments while the reader is near the
   // bottom, and stays put when they have scrolled up to read.
@@ -2139,7 +2129,33 @@ export default function StreamRoomPage() {
     )
   }
 
-  if (phase === 'unauthorized' || phase === 'ended') {
+  if (phase === 'unauthorized') {
+    return (
+      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
+        <div className="text-center">
+          <Radio className="mx-auto h-12 w-12 text-white/25" />
+          <h1 className="mt-4 font-display text-2xl font-semibold text-white">Stream ended</h1>
+          <p className="mt-2 text-sm text-white/60">This live session has ended.</p>
+          <Link
+            href="/live"
+            className="mt-6 inline-flex min-h-[44px] items-center justify-center rounded-full bg-primary px-6 py-2.5 text-sm font-semibold text-white"
+          >
+            Back to live
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  if (phase === 'ended') {
+    // The host keeps the plain notice here: her own end flow
+    // routes her to /models/live/ended, and this render is only
+    // a landing if she arrives on an already ended room of hers.
+    // Every viewer gets the full end screen (Phase 1.4).
+    const endedIsMine = !!stream && !!myId && stream.provider_id === myId
+    if (!endedIsMine) {
+      return <EndedScreen sessionId={id} myId={myId} />
+    }
     return (
       <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
         <div className="text-center">
@@ -3165,18 +3181,10 @@ export default function StreamRoomPage() {
         ))}
       </div>
 
-      {/* Swipe-up discovery: one-time hint, plus the no-next-room
-          note. Mobile viewers only; the desktop rail is the
-          discovery surface there. */}
-      {!isHostMe && nextMsg && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-44 z-20 flex justify-center lg:hidden">
-          <span className="rounded-full bg-black/70 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm">
-            {nextMsg}
-          </span>
-        </div>
-      )}
       {/* No swipe-up teaching pill: the gesture is the habit users
-          already bring from TikTok, so the room just honours it. */}
+          already bring from TikTok, so the room just honours it.
+          The swipe itself, and its end-of-feed note, live in the
+          LivePager now (components/live/feed/LivePager). */}
 
       {/* Legibility scrim: comments float over the video */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/60 via-black/25 to-transparent" />
@@ -3395,6 +3403,7 @@ export default function StreamRoomPage() {
 
         <div
           ref={railChatRef}
+          data-no-pager-swipe={true}
           onScroll={(e) => {
             const el = e.currentTarget
             railStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80

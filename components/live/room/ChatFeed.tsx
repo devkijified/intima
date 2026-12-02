@@ -158,6 +158,7 @@ export function ChatFeed({ messages, joins, hostId, fanIds, canModerate, onModTa
         </div>
       )}
       <div
+        data-no-pager-swipe={true}
         className={`pointer-events-none absolute left-3 right-20 flex max-h-56 flex-col justify-end gap-1.5 overflow-hidden lg:hidden ${
           held ? 'live-hold-paused' : ''
         }`}

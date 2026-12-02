@@ -123,7 +123,40 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ ok: true, notified: ids.length + interestIds.length });
+    // "Remind me" audience (migration 094): everyone who set a
+    // reminder on this scheduled stream from the end screen,
+    // deduped against both audiences above. A reminder is a
+    // one-shot promise, so the rows are deleted once the stream
+    // has started, whether or not this pass had to send.
+    const { data: reminders } = await service
+      .from('live_reminders')
+      .select('user_id')
+      .eq('scheduled_session_id', sessionId);
+    const remindedAlready = new Set([...alreadyNotified, ...interestIds]);
+    const remindIds = [
+      ...new Set((reminders ?? []).map((r: { user_id: string }) => r.user_id)),
+    ].filter((id) => !remindedAlready.has(id));
+
+    if (remindIds.length > 0) {
+      await notifyUsers({
+        userIds: remindIds,
+        type: 'live_started',
+        title: `${host?.display_name ?? 'A companion'} is live now`,
+        body: session.title,
+        link: `/live/${sessionId}`,
+      });
+    }
+    if ((reminders ?? []).length > 0) {
+      await service
+        .from('live_reminders')
+        .delete()
+        .eq('scheduled_session_id', sessionId);
+    }
+
+    return NextResponse.json({
+      ok: true,
+      notified: ids.length + interestIds.length + remindIds.length,
+    });
   } catch (e) {
     console.error('[live/go-live]', e);
     return NextResponse.json({ error: 'Could not go live' }, { status: 500 });
