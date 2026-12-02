@@ -16,6 +16,8 @@ import {
 import { useFollow } from '@/components/live/room/useFollow'
 import { EndedScreen } from '@/components/live/room/EndedScreen'
 import { TicketGate } from '@/components/live/room/TicketGate'
+import { AgeConfirmSheet } from '@/components/live/room/AgeConfirmSheet'
+import { ConsentSheet } from '@/components/live/room/ConsentSheet'
 import { LivePager } from '@/components/live/feed/LivePager'
 import { setPagerLocked } from '@/lib/live/pagerBus'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
@@ -239,7 +241,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     }
   }, [id])
 
-  const [phase, setPhase] = useState<'loading' | 'live' | 'ended' | 'unauthorized' | 'ticket' | 'fansonly' | 'elsewhere' | 'hostelsewhere' | 'notice'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'live' | 'ended' | 'unauthorized' | 'ticket' | 'fansonly' | 'age' | 'elsewhere' | 'hostelsewhere' | 'notice'>('loading')
   const [noticeText, setNoticeText] = useState('')
   const [stream, setStream] = useState<Stream | null>(null)
 
@@ -402,6 +404,11 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [moreOpen, setMoreOpen] = useState(false)
   const [fanClubOpen, setFanClubOpen] = useState(false)
   const [fanPromptOpen, setFanPromptOpen] = useState(false)
+  // The one-time consent sheet (Phase 4.2): the boot reads the
+  // caller's standing from /api/live/age once the token mints,
+  // and an unconsented member gets the sheet over the room
+  // until she acknowledges the house rules. Once per account.
+  const [consentPending, setConsentPending] = useState(false)
   // The session's live goal (Phase 2, item 2.2): created and
   // cancelled through /api/live/goal, announced on the 'goal'
   // topic, advanced by the money function and echoed back in
@@ -1358,6 +1365,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     guestSheetOpen ||
     fanClubOpen ||
     fanPromptOpen ||
+    consentPending ||
     showLiveEmoji ||
     (matchInvite !== null && matchInviteDismissed !== matchInvite.matchId)
   useEffect(() => {
@@ -1954,6 +1962,14 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       }
       if (tokenRes.status === 403) {
         const j = await tokenRes.json().catch(() => ({}))
+        if (j.error === 'age_required') {
+          // Age assurance (Phase 4.2): the viewer has not
+          // confirmed 18 or over server side yet. The sheet
+          // collects the declaration and its success re-runs
+          // this boot, so the room opens without a reload.
+          setPhase('age')
+          return
+        }
         if (j.error === 'fans_only') {
           setPhase('fansonly')
           return
@@ -1971,6 +1987,22 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         return
       }
       const { token, url } = (await tokenRes.json()) as { token: string; url: string; room: string }
+
+      // Consent standing (Phase 4.2): a member who has never
+      // acknowledged the house rules gets the one-time consent
+      // sheet over the room once it is live. Hosts included:
+      // presenting is not an exemption. Best effort: a failed
+      // read never blocks joining, the sheet simply waits for
+      // the next entry.
+      try {
+        const aRes = await fetch('/api/live/age')
+        if (aRes.ok) {
+          const aj = (await aRes.json()) as { consented?: boolean }
+          if (!cancelled && aj.consented === false) setConsentPending(true)
+        }
+      } catch {
+        /* consent read is best effort */
+      }
 
       // Chat history: the last 30 recorded messages, so a late
       // joiner lands in a conversation instead of an empty room.
@@ -3856,6 +3888,21 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     )
   }
 
+  if (phase === 'age') {
+    // Age assurance (Phase 4.2): the token route refused with
+    // age_required, so the viewer declares her date of birth
+    // here; on success the boot re-runs and the room opens
+    // without a reload.
+    return (
+      <AgeConfirmSheet
+        onConfirmed={() => {
+          setPhase('loading')
+          setBootNonce((n) => n + 1)
+        }}
+      />
+    )
+  }
+
   /* ---------------------------------- live ---------------------------------- */
 
   const hostName = stream?.provider?.display_name ?? 'Host'
@@ -4666,6 +4713,14 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           possessive={pro ? pro.possessiveMid : 'their'}
           onOpenChange={setFanPromptOpen}
         />
+      )}
+
+      {/* Consent sheet: one time per account, over the room on
+          first entry, until the house rules are acknowledged.
+          The room connects behind it; the pager stays locked
+          while it is up (consentPending feeds pagerLocked). */}
+      {consentPending && (
+        <ConsentSheet onDone={() => setConsentPending(false)} />
       )}
 
       {/* Audience sheet: top gifters + watching now, behind the

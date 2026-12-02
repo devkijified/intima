@@ -18,7 +18,11 @@ import { serviceDb } from '@/lib/supabase/service';
  * room page itself.
  *
  * Access kind and the locked flag mirror the token route and
- * lib/live/access exactly: fans admits the host, an accepted
+ * lib/live/access exactly: a caller who has not confirmed 18
+ * or over server side (profiles.age_confirmed_at, Phase 4.2)
+ * holds no key at all, so every room but her own reads locked
+ * and the pager never warms a preview for her. With that key
+ * held: fans admits the host, an accepted
  * co-host, an appointed moderator, or an effective subscriber;
  * a ticketed room admits the host, a co-host, a moderator, a
  * ticket holder, or a subscriber when the host set fans_free
@@ -200,6 +204,7 @@ export async function GET(req: NextRequest) {
       { data: tickets },
       { data: cohosts },
       { data: mods },
+      { data: callerAge },
     ] = await Promise.all([
       service
         .from('profiles')
@@ -232,6 +237,11 @@ export async function GET(req: NextRequest) {
         .select('host_id')
         .eq('user_id', user.id)
         .in('host_id', hostIds),
+      service
+        .from('profiles')
+        .select('age_confirmed_at')
+        .eq('id', user.id)
+        .maybeSingle(),
     ]);
 
     const profileById = new Map(
@@ -289,20 +299,24 @@ export async function GET(req: NextRequest) {
               : 'open';
       const isHost = s.provider_id === user.id;
       const isSubscriber = subscriberHosts.has(s.provider_id);
+      const ageConfirmed = !!(
+        callerAge as { age_confirmed_at?: string | null } | null
+      )?.age_confirmed_at;
       const entered =
         isHost ||
-        cohostSessions.has(s.id) ||
-        (access === 'fans'
-          ? moderatorHosts.has(s.provider_id) || isSubscriber
-          : access === 'ticket'
-            ? moderatorHosts.has(s.provider_id) ||
-              ticketSessions.has(s.id) ||
-              (s.fans_free !== false && isSubscriber)
-            : isSubscriber ||
-              ticketSessions.has(s.id) ||
-              s.is_public ||
-              (s.price_ngn ?? 0) <= 0 ||
-              connectionHosts.has(s.provider_id));
+        (ageConfirmed &&
+          (cohostSessions.has(s.id) ||
+            (access === 'fans'
+              ? moderatorHosts.has(s.provider_id) || isSubscriber
+              : access === 'ticket'
+                ? moderatorHosts.has(s.provider_id) ||
+                  ticketSessions.has(s.id) ||
+                  (s.fans_free !== false && isSubscriber)
+                : isSubscriber ||
+                  ticketSessions.has(s.id) ||
+                  s.is_public ||
+                  (s.price_ngn ?? 0) <= 0 ||
+                  connectionHosts.has(s.provider_id))));
       return {
         id: s.id,
         title: s.title,

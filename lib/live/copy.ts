@@ -23,4 +23,7 @@ export const LIVE_COPY = {
   genericFailure: 'Something went wrong on our side. Please try again.',
   safetyHold: 'This live is paused while our team takes a look.',
   reportReceived: 'We received your report. Our team will review it.',
+  ageRequired: 'Confirm you are 18 or over to watch live.',
+  ageUnder18: 'You must be 18 or over to watch live.',
+  ageBadDate: 'That date of birth does not look right. Check it and try again.',
 } as const;

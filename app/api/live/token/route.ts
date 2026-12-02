@@ -27,7 +27,10 @@ import { LIVE_COPY } from '@/lib/live/copy';
  *   - public: anyone signed in.
  * A live_bans row for this host and caller (scope 'all', or scope
  * 'session' for this session) refuses every role with the banned
- * sentence. The API secret never leaves the server.
+ * sentence. A viewer who has not confirmed 18 or over server
+ * side is refused with 403 { error: 'age_required' } before any
+ * access mode gate runs; previews are viewer tokens, so they are
+ * refused too. The API secret never leaves the server.
  */
 
 type ServerClient = ReturnType<typeof createClient>;
@@ -108,6 +111,32 @@ export async function POST(req: NextRequest) {
       }
     } catch (e) {
       console.error('[live/token] ban check failed, allowing mint', e);
+    }
+
+    // Age assurance (Phase 4.2): a signed-in viewer must have
+    // confirmed 18 or over server side (POST /api/live/age
+    // stamps profiles.age_confirmed_at) before any viewer token
+    // is minted. Previews ride this same viewer path, so an
+    // unconfirmed caller gets no moving peek either, and the
+    // feed marks her rooms locked to match. The host path and
+    // the publisher path are untouched: the session's own host
+    // never passes through here, and a host's Didit identity
+    // verification already stands as her age proof.
+    if (role === 'viewer' && !isHost) {
+      const { data: ageProfile } = await supabase
+        .from('profiles')
+        .select('age_confirmed_at')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (
+        !(ageProfile as { age_confirmed_at?: string | null } | null)
+          ?.age_confirmed_at
+      ) {
+        return NextResponse.json(
+          { error: 'age_required', message: LIVE_COPY.ageRequired },
+          { status: 403 }
+        );
+      }
     }
 
     if (role === 'host') {
