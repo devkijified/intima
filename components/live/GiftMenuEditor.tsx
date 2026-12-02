@@ -92,7 +92,7 @@ export function GiftMenuEditor() {
   }
 
   return (
-    <div className="live-glass mt-6 rounded-3xl p-6 shadow-sm">
+    <div id="gift-menu" className="live-glass mt-6 rounded-3xl p-6 shadow-sm">
       <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-white">
         <Gift className="h-5 w-5 text-primary" aria-hidden /> Your gift menu
         <HelpTip text="Pin a short reaction to any gift: what you will do on camera when it lands. Viewers see your menu inside the gift panel, and a gift with a promise attached gets sent far more than a bare emoji." />

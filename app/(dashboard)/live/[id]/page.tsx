@@ -33,6 +33,7 @@ import { FanClubSheet } from '@/components/live/room/FanClubSheet'
 import { FanClubPrompt } from '@/components/live/room/FanClubPrompt'
 import { GoalBar } from '@/components/live/room/GoalBar'
 import type { LiveGoal } from '@/lib/live/goal'
+import type { GoalPreset } from '@/lib/live/hostSettings'
 import { MatchBar } from '@/components/live/room/MatchBar'
 import type { LiveMatchState } from '@/lib/live/match'
 import GiftObjectIcon from '@/components/live/GiftObjectIcon'
@@ -472,6 +473,21 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [goalCoins, setGoalCoins] = useState('500')
   const [goalReward, setGoalReward] = useState('')
   const [goalBusy, setGoalBusy] = useState(false)
+  // Her saved goal presets (Live Center, migration 103): one tap
+  // in the goal section fills this form from a preset.
+  const [goalPresets, setGoalPresets] = useState<GoalPreset[]>([])
+
+  const applyGoalPreset = useCallback((p: GoalPreset) => {
+    if (p.giftId) {
+      setGoalMode('gift')
+      setGoalGiftId(p.giftId)
+      if (p.targetQty) setGoalQty(String(p.targetQty))
+    } else {
+      setGoalMode('coins')
+      if (p.targetCoins) setGoalCoins(String(p.targetCoins))
+    }
+    setGoalReward(p.rewardText ?? '')
+  }, [])
 
   // Load (or reload) the session's goal from the goal route.
   // Runs once the room is live; the packet handlers call it
@@ -494,6 +510,29 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   useEffect(() => {
     if (phase === 'live') void reloadGoal()
   }, [phase, reloadGoal])
+
+  // Her goal presets ride along with the goal load: the settings
+  // route answers the caller's own record, so a viewer simply
+  // gets no presets and the picker never renders for them.
+  useEffect(() => {
+    if (phase !== 'live') return
+    let stopped = false
+    ;(async () => {
+      try {
+        const res = await fetch('/api/live/host-settings')
+        if (!res.ok) return
+        const j = (await res.json()) as {
+          settings?: { goalPresets?: GoalPreset[] }
+        }
+        if (!stopped && Array.isArray(j.settings?.goalPresets)) {
+          setGoalPresets(j.settings.goalPresets)
+        }
+      } catch {
+        /* presets are a shortcut, never a blocker */
+      }
+    })()
+    return () => { stopped = true }
+  }, [phase])
 
   // Private show requests for the presenting host: one profile
   // read decides whether polling runs at all (only with private
@@ -5556,6 +5595,30 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                         <p className="text-sm font-semibold text-gold">
                           Your last goal was reached. Set a new one whenever you like.
                         </p>
+                      )}
+                      {goalPresets.length > 0 && (
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-white/40">
+                            Use a preset
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-2">
+                            {goalPresets.map((p, i) => (
+                              <button
+                                key={i}
+                                type="button"
+                                onClick={() => applyGoalPreset(p)}
+                                className="min-h-[44px] rounded-full bg-white/10 px-4 py-2 text-sm font-semibold text-white"
+                              >
+                                {p.giftId
+                                  ? `${catalog.find((g) => g.id === p.giftId)?.name ?? 'Gift'} ×${p.targetQty ?? 0}`
+                                  : `${(p.targetCoins ?? 0).toLocaleString()} coins`}
+                              </button>
+                            ))}
+                          </div>
+                          <p className="mt-1 text-[11px] leading-snug text-white/40">
+                            Saved in your Live Center. Tapping one fills the goal form below.
+                          </p>
+                        </div>
                       )}
                       <div className="flex gap-2">
                         <button

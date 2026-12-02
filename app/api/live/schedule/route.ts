@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
 import { readTicketBounds, cleanTeaserUrl } from '@/lib/live/access';
+import { readGuestPolicyDefault } from '@/lib/live/hostSettings';
 import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -116,11 +117,15 @@ export async function POST(req: NextRequest) {
     // predates coin tickets) with the price on ticket_coins and
     // price_ngn 0; the gates tell the two apart by ticket_coins.
     const dbMode = mode === 'ticket' ? 'paid' : mode;
+    // Her standing guest default (Live Center, migration 103)
+    // seeds the scheduled room, same as an instant start.
+    const guestPolicy = await readGuestPolicyDefault(service, user.id);
     const { data: session, error } = await service
       .from('live_sessions')
       .insert({
         provider_id: user.id,
         title: cleanTitle,
+        guest_policy: guestPolicy,
         // With an explicit mode the mode decides listing: paid and
         // ticketed hide until entry is granted, public and fans
         // list openly (entry is gated by the token route). Without

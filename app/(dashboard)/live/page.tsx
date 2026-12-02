@@ -358,11 +358,11 @@ export default function LiveFeedPage() {
   const showHeader = scheduled.length > 0 || isModel
 
   return (
-    <div className="-mx-4 -my-8 flex h-full min-h-0 flex-col bg-[#faf7f2] sm:-mx-6">
+    <div className="live-theme -mx-4 -my-8 flex h-full min-h-0 flex-col bg-live-void sm:-mx-6">
       <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col">
       {/* iPhone in a browser tab cannot receive push at all: the
           one fix is the Home Screen. Renders nothing elsewhere. */}
-      <LiveAlertsBanner variant="light" className="mx-4 mt-4 shrink-0" />
+      <LiveAlertsBanner variant="dark" className="mx-4 mt-4 shrink-0" />
       {showHeader && (
         <div className="shrink-0 px-4 pb-2 pt-4">
           {/* Host: go live right now. Instant is the primary path;
@@ -396,13 +396,13 @@ export default function LiveFeedPage() {
           {/* Upcoming scheduled streams */}
           {scheduled.length > 0 && (
             <section>
-              <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-charcoal">
+              <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-white">
                 <Calendar className="h-5 w-5 text-primary" aria-hidden /> Upcoming live
-                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-bold text-primary">
+                <span className="rounded-full bg-primary/20 px-2 py-0.5 text-[11px] font-bold text-white">
                   {scheduled.length}
                 </span>
               </h2>
-              <p className="mt-1 text-sm leading-5 text-neutral-500">
+              <p className="mt-1 text-sm leading-5 text-white/55">
                 Tap Notify me and we will ping you the moment a stream starts.
               </p>
               <div className="mt-3 space-y-2">
@@ -411,23 +411,23 @@ export default function LiveFeedPage() {
                   return (
                     <div
                       key={s.id}
-                      className="card-luxe p-3.5"
+                      className="live-glass rounded-3xl p-3.5"
                     >
                       <div className="flex items-center gap-3">
                       {s.provider?.avatar_url ? (
                         <img
                           src={s.provider.avatar_url}
                           alt=""
-                          className="h-10 w-10 rounded-full object-cover ring-1 ring-black/[0.05]"
+                          className="h-10 w-10 rounded-full object-cover ring-1 ring-white/10"
                         />
                       ) : (
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary-muted font-display font-semibold text-primary">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/25 font-display font-semibold text-white">
                           {(s.provider?.display_name ?? 'C')[0]}
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-semibold text-charcoal">{s.title}</p>
-                        <p className="truncate text-[11px] text-neutral-500">
+                        <p className="truncate text-sm font-semibold text-white">{s.title}</p>
+                        <p className="truncate text-[11px] text-white/50">
                           {s.provider?.display_name ?? 'Companion'}
                           {s.access_mode === 'fans'
                             ? ' · Fans only'
@@ -435,12 +435,12 @@ export default function LiveFeedPage() {
                               ? ` · ₦${s.price_ngn.toLocaleString()} to join`
                               : ' · Free'}
                         </p>
-                        <p className="flex items-center gap-1 text-[11px] font-medium text-primary">
+                        <p className="flex items-center gap-1 text-[11px] font-medium text-gold">
                           <Clock className="h-3 w-3" /> {formatWhen(s.scheduled_for)}
                         </p>
                         <StartsIn
                           iso={s.scheduled_for}
-                          className="text-[11px] font-semibold text-red-600"
+                          className="text-[11px] font-semibold text-red-400"
                         />
                       </div>
                       {mine ? (
@@ -459,7 +459,7 @@ export default function LiveFeedPage() {
                           <Crown className="h-3 w-3" /> Join fan club
                         </Link>
                       ) : s.access_mode === 'fans' ? (
-                        <span className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-gold/20 px-3 py-2 text-sm font-bold text-charcoal">
+                        <span className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-gold/20 px-3 py-2 text-sm font-bold text-gold">
                           <Crown className="h-3 w-3" aria-hidden /> Fan
                         </span>
                       ) : null}
@@ -467,7 +467,7 @@ export default function LiveFeedPage() {
                       {mine ? (
                         <>
                           {(interests[s.id]?.count ?? 0) > 0 && (
-                            <p className="mt-2 text-[11px] font-medium leading-4 text-neutral-500">
+                            <p className="mt-2 text-[11px] font-medium leading-4 text-white/50">
                               {interests[s.id].count}{' '}
                               {interests[s.id].count === 1 ? 'person is waiting' : 'people are waiting'}
                             </p>
@@ -491,7 +491,7 @@ export default function LiveFeedPage() {
                             className={`flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-sm font-bold transition-colors ${
                               interests[s.id]?.mine
                                 ? 'bg-primary text-white'
-                                : 'border border-primary/30 bg-primary/5 text-primary'
+                                : 'border border-primary/40 bg-primary/10 text-white'
                             }`}
                           >
                             <Bell className="h-4 w-4" aria-hidden />
@@ -506,7 +506,7 @@ export default function LiveFeedPage() {
                             }}
                           />
                           {(interests[s.id]?.count ?? 0) > 0 && (
-                            <span className="text-[11px] font-medium text-neutral-500">
+                            <span className="text-[11px] font-medium text-white/50">
                               {interests[s.id].count} interested
                             </span>
                           )}
@@ -521,9 +521,9 @@ export default function LiveFeedPage() {
 
           {/* Host: schedule a stream for later */}
           {isModel && (
-            <section className="card-luxe mt-4 p-5">
-              <h3 className="font-display text-base font-semibold tracking-tight text-charcoal">Or schedule for later</h3>
-              <p className="mt-0.5 text-sm text-neutral-500">
+            <section className="live-glass mt-4 rounded-3xl p-5">
+              <h3 className="font-display text-base font-semibold tracking-tight text-white">Or schedule for later</h3>
+              <p className="mt-0.5 text-sm text-white/55">
                 Announce it now, go live when the time comes. Your scheduled streams are the ones
                 above with a Go live button.
               </p>
@@ -532,27 +532,27 @@ export default function LiveFeedPage() {
                 onChange={(e) => setSchedTitle(e.target.value)}
                 placeholder="Stream title"
                 maxLength={80}
-                className="mt-3 w-full rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5 text-base outline-none transition-shadow focus:border-primary focus:ring-2 focus:ring-primary/15 md:text-sm"
+                className="mt-3 w-full rounded-2xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-base text-white placeholder:text-white/35 outline-none transition-shadow focus:border-primary md:text-sm"
               />
-              <label className="mt-3 block text-[11px] font-medium text-neutral-500">
+              <label className="mt-3 block text-[11px] font-medium text-white/50">
                 Date and time
                 <input
                   type="datetime-local"
                   value={schedWhen}
                   onChange={(e) => setSchedWhen(e.target.value)}
-                  className="mt-1 w-full rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5 text-base text-charcoal outline-none transition-shadow focus:border-primary focus:ring-2 focus:ring-primary/15 md:text-sm"
+                  className="mt-1 w-full rounded-2xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-base text-white outline-none transition-shadow [color-scheme:dark] focus:border-primary md:text-sm"
                 />
               </label>
               <button
                 onClick={submitSchedule}
                 disabled={!schedWhen || schedBusy}
-                className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-full bg-charcoal py-2.5 text-sm font-bold text-white shadow-soft transition-all hover:bg-charcoal/90 active:scale-[0.98] disabled:opacity-40"
+                className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-full bg-white/10 py-2.5 text-sm font-bold text-white shadow-soft transition-all hover:bg-white/15 active:scale-[0.98] disabled:opacity-40"
               >
                 {schedBusy ? 'Scheduling…' : 'Schedule stream'}
               </button>
-              {schedMsg && <p className="mt-2 text-center text-sm text-neutral-500">{schedMsg}</p>}
+              {schedMsg && <p className="mt-2 text-center text-sm text-white/55">{schedMsg}</p>}
               {myScheduled.length === 0 && (
-                <p className="mt-1 text-center text-[11px] text-neutral-400">
+                <p className="mt-1 text-center text-[11px] text-white/40">
                   Nothing scheduled yet.
                 </p>
               )}
@@ -566,9 +566,9 @@ export default function LiveFeedPage() {
           the card leads to her profile. */}
       {topLives.length > 0 && (
         <section className="shrink-0 px-4 pb-3 pt-1">
-          <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-charcoal">
+          <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-white">
             <Crown className="h-5 w-5 text-gold" aria-hidden /> Top Lives
-            <span className="rounded-full bg-gold/15 px-2 py-0.5 text-[11px] font-bold text-charcoal/70">
+            <span className="rounded-full bg-gold/15 px-2 py-0.5 text-[11px] font-bold text-gold">
               Today
             </span>
           </h2>
@@ -576,28 +576,28 @@ export default function LiveFeedPage() {
             {topLives.map((c, i) => (
               <div
                 key={c.userId}
-                className="card-luxe flex w-[148px] shrink-0 flex-col items-center p-3 text-center"
+                className="live-glass flex w-[148px] shrink-0 flex-col items-center rounded-3xl p-3 text-center"
               >
                 <span className="relative">
                   {c.avatar ? (
                     <img
                       src={c.avatar}
                       alt=""
-                      className="h-12 w-12 rounded-full object-cover ring-1 ring-black/[0.05]"
+                      className="h-12 w-12 rounded-full object-cover ring-1 ring-white/10"
                     />
                   ) : (
-                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-muted font-display font-semibold text-primary">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/25 font-display font-semibold text-white">
                       {c.name[0]?.toUpperCase() ?? 'C'}
                     </span>
                   )}
                   {i === 0 && (
-                    <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-gold text-charcoal ring-2 ring-white">
+                    <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-gold text-charcoal ring-2 ring-live-surface">
                       <Crown className="h-3 w-3" aria-hidden />
                     </span>
                   )}
                 </span>
-                <p className="mt-2 w-full truncate text-sm font-semibold text-charcoal">{c.name}</p>
-                <p className="text-[11px] font-medium text-neutral-500">
+                <p className="mt-2 w-full truncate text-sm font-semibold text-white">{c.name}</p>
+                <p className="text-[11px] font-medium text-white/50">
                   {formatCompactCount(c.coins)} coins received
                 </p>
                 {c.liveSessionId ? (
@@ -611,7 +611,7 @@ export default function LiveFeedPage() {
                 ) : (
                   <Link
                     href={`/companion/${c.username ?? c.userId}`}
-                    className="mt-2.5 flex min-h-[44px] w-full items-center justify-center rounded-full bg-white px-3 py-2 text-sm font-bold text-charcoal shadow-soft ring-1 ring-black/[0.08] transition-all active:scale-[0.98]"
+                    className="mt-2.5 flex min-h-[44px] w-full items-center justify-center rounded-full bg-white/10 px-3 py-2 text-sm font-bold text-white ring-1 ring-white/10 transition-all active:scale-[0.98]"
                   >
                     View profile
                   </Link>
@@ -627,8 +627,8 @@ export default function LiveFeedPage() {
           <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-br from-red-600/15 to-primary/15 ring-1 ring-primary/10">
             <Radio className="h-9 w-9 text-[#AC244D]" />
           </div>
-          <h1 className="mt-4 font-display text-2xl font-semibold tracking-tight text-charcoal">No one is live</h1>
-          <p className="mt-2 max-w-[260px] text-sm leading-relaxed text-neutral-500">
+          <h1 className="mt-4 font-display text-2xl font-semibold tracking-tight text-white">No one is live</h1>
+          <p className="mt-2 max-w-[260px] text-sm leading-relaxed text-white/55">
             When companions go live, their streams fill this screen. Check back soon.
           </p>
           <div className="flex flex-col items-center">
@@ -655,7 +655,7 @@ export default function LiveFeedPage() {
           className="relative flex min-h-0 flex-1 snap-y snap-mandatory flex-col overflow-y-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {streams.map((s, i) => (
-            <div key={s.id} className="relative h-full w-full shrink-0 snap-start bg-charcoal">
+            <div key={s.id} className="relative h-full w-full shrink-0 snap-start bg-live-void">
               {/* Stream cover: avatar backdrop */}
               {s.provider?.avatar_url ? (
                 <img

@@ -4,6 +4,7 @@ import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { getPremiumEligibility, unmetChecks } from '@/lib/live/premium';
 import { readTicketBounds, cleanTeaserUrl } from '@/lib/live/access';
 import { notifyLiveStarted } from '@/lib/live/fanout';
+import { readGuestPolicyDefault } from '@/lib/live/hostSettings';
 import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
 import { LIVE_COPY } from '@/lib/live/copy';
 
@@ -140,6 +141,10 @@ export async function POST(req: NextRequest) {
     // predates coin tickets) with the price on ticket_coins and
     // price_ngn 0; the gates tell the two apart by ticket_coins.
     const dbMode = mode === 'ticket' ? 'paid' : mode;
+    // Her standing guest default (Live Center, migration 103)
+    // seeds the new room; the room can still change it for this
+    // one live.
+    const guestPolicy = await readGuestPolicyDefault(service, user.id);
     const { data: session, error } = await service
       .from('live_sessions')
       .insert({
@@ -156,6 +161,7 @@ export async function POST(req: NextRequest) {
         status: 'live',
         livekit_room: roomName,
         access_mode: dbMode,
+        guest_policy: guestPolicy,
         started_at: new Date().toISOString(),
       })
       .select('id')
