@@ -2130,7 +2130,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'loading') {
     return (
-      <div className="live-theme flex h-dvh items-center justify-center">
+      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void">
         <div className="text-center">
           <div className="mx-auto h-10 w-10 animate-spin rounded-full border-2 border-white/20 border-t-white" />
           <p className="mt-4 text-sm text-white/60">Joining stream…</p>
@@ -2141,7 +2141,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'unauthorized' || phase === 'ended') {
     return (
-      <div className="live-theme flex h-dvh items-center justify-center px-6">
+      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
         <div className="text-center">
           <Radio className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">Stream ended</h1>
@@ -2159,7 +2159,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'elsewhere') {
     return (
-      <div className="live-theme flex h-dvh items-center justify-center px-6">
+      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
         <div className="w-full max-w-sm text-center">
           <Smartphone className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">
@@ -2186,7 +2186,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'hostelsewhere') {
     return (
-      <div className="live-theme flex h-dvh items-center justify-center px-6">
+      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
         <div className="w-full max-w-sm text-center">
           <Smartphone className="mx-auto h-12 w-12 text-white/25" />
           <h1 className="mt-4 font-display text-2xl font-semibold text-white">
@@ -2208,7 +2208,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'notice') {
     return (
-      <div className="live-theme flex h-dvh items-center justify-center px-6">
+      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
         <div className="w-full max-w-sm text-center">
           <Radio className="mx-auto h-12 w-12 text-white/25" />
           <p className="mt-4 text-base font-semibold text-white">{noticeText}</p>
@@ -2226,7 +2226,7 @@ export default function StreamRoomPage() {
   if (phase === 'paid') {
     return (
       <>
-      <div className="live-theme relative flex h-dvh items-center justify-center overflow-hidden px-6">
+      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
         {stream?.provider?.avatar_url && (
           <img
             src={stream.provider.avatar_url}
@@ -2274,7 +2274,7 @@ export default function StreamRoomPage() {
 
   if (phase === 'fansonly') {
     return (
-      <div className="live-theme relative flex h-dvh items-center justify-center overflow-hidden px-6">
+      <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
         {stream?.provider?.avatar_url && (
           <img
             src={stream.provider.avatar_url}
