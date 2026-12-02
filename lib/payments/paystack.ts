@@ -316,3 +316,54 @@ export async function markCardPaymentPaid(
     .maybeSingle();
   return !!data;
 }
+
+export interface PaystackBank {
+  name: string;
+  code: string;
+}
+
+/**
+ * Nigerian banks Paystack can resolve accounts against, for the
+ * cash-out bank picker. Any failure reads as an empty list; the
+ * caller falls back to a free-text bank field, exactly as before.
+ */
+export async function listBanks(config: PaystackConfig): Promise<PaystackBank[]> {
+  try {
+    const res = await fetch(`${API_BASE}/bank?country=nigeria&perPage=100`, {
+      headers: authHeaders(config.secretKey),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(data?.data)) return [];
+    return (data.data as Array<{ name?: unknown; code?: unknown }>)
+      .filter((b) => typeof b.name === 'string' && typeof b.code === 'string')
+      .map((b) => ({ name: b.name as string, code: b.code as string }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The name on a bank account, per the bank itself. Used by the
+ * cash-out route to check a companion is paying out to an account
+ * in her own verified name. Null on any failure (unknown bank,
+ * bad account number, provider down); the caller then falls back
+ * to comparing the typed name against her profile name.
+ */
+export async function resolveAccountName(
+  accountNumber: string,
+  bankCode: string,
+  config: PaystackConfig
+): Promise<string | null> {
+  try {
+    const qs = new URLSearchParams({ account_number: accountNumber, bank_code: bankCode });
+    const res = await fetch(`${API_BASE}/bank/resolve?${qs.toString()}`, {
+      headers: authHeaders(config.secretKey),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.status) return null;
+    const name = (data.data as { account_name?: unknown } | undefined)?.account_name;
+    return typeof name === 'string' && name.trim() ? name : null;
+  } catch {
+    return null;
+  }
+}

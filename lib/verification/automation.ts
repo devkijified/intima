@@ -25,6 +25,7 @@
 // from client components.
 import { createClient as createServiceClient, type SupabaseClient } from '@supabase/supabase-js'
 import { notifyUsers } from '@/lib/push-server'
+import { markIdentityChecked } from './recheck'
 
 const DOJAH_DOC_ANALYSIS_PATH = '/api/v1/document/analysis'
 const DOJAH_FACE_DOC_PATH = '/api/v1/kyc/photoid/verify'
@@ -207,6 +208,12 @@ export async function applyVerificationDecision(
     })
     .eq('id', input.row.provider_id)
   if (profileError) throw new Error(profileError.message)
+
+  // A passed check starts the 30-day identity recheck clock
+  // (migration 091). Bookkeeping only; the helper never throws.
+  if (input.approve) {
+    await markIdentityChecked(db, input.row.provider_id)
+  }
 
   await notifyUsers({
     userIds: [input.row.provider_id],

@@ -96,6 +96,14 @@ export default function AdminTicketsPage() {
     }
   }
 
+  // Safety tickets carry a duty of care the rest of the queue
+  // does not: open ones sort above every other open ticket.
+  const orderedTickets = [...tickets].sort((a, b) => {
+    const rank = (t: TicketRow) =>
+      t.status === 'open' && t.category === 'safety' ? 0 : t.status === 'open' ? 1 : 2
+    return rank(a) - rank(b)
+  })
+
   return (
     <div className="space-y-5">
       <div>
@@ -131,7 +139,7 @@ export default function AdminTicketsPage() {
               No tickets in this view.
             </p>
           ) : (
-            tickets.map((t) => (
+            orderedTickets.map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -144,6 +152,11 @@ export default function AdminTicketsPage() {
                   <span className="min-w-0 flex-1 truncate font-display text-[15px] font-semibold tracking-tight text-charcoal">
                     {t.subject}
                   </span>
+                  {t.category === 'safety' && (
+                    <span className="shrink-0 rounded-full bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-600 ring-1 ring-red-200">
+                      Safety
+                    </span>
+                  )}
                   <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${STATUS_CLS[t.status]}`}>
                     {t.status}
                   </span>
@@ -174,8 +187,13 @@ export default function AdminTicketsPage() {
                 <ArrowLeft aria-hidden className="h-4 w-4" /> All tickets
               </button>
               <h2 className="t-section-title text-charcoal">{selected.subject}</h2>
-              <p className="mt-0.5 text-xs text-neutral-500">
+              <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-neutral-500">
                 From {selected.ownerName ?? 'a member'} · {selected.category}
+                {selected.category === 'safety' && (
+                  <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-600 ring-1 ring-red-200">
+                    Safety
+                  </span>
+                )}
               </p>
               {threadLoading ? (
                 <div className="mt-4 h-32 animate-pulse rounded-3xl bg-neutral-100" />

@@ -46,6 +46,9 @@ export default function VerificationPage() {
   const [diditAvailable, setDiditAvailable] = useState(false)
   const [diditBusy, setDiditBusy] = useState(false)
   const [diditError, setDiditError] = useState('')
+  // A verified companion whose periodic identity recheck is due
+  // (migration 091) sees the quick recheck card below.
+  const [recheckDue, setRecheckDue] = useState(false)
 
   useEffect(() => {
     let live = true
@@ -61,6 +64,15 @@ export default function VerificationPage() {
         setRole(profile.role)
         setStatus((profile.verification_status as VStatus) ?? 'unverified')
       }
+      // Recheck due date, read on its own on purpose: before
+      // migration 091 the column does not exist, that read fails,
+      // and the recheck simply reads as not due.
+      const { data: recheckRow } = await supabase.from('profiles')
+        .select('identity_recheck_due_at').eq('id', user.id).maybeSingle()
+      if (!live) return
+      const dueAt = (recheckRow as { identity_recheck_due_at?: string | null } | null)
+        ?.identity_recheck_due_at
+      if (dueAt && new Date(dueAt).getTime() <= Date.now()) setRecheckDue(true)
       const { data: subs } = await supabase.from('verifications')
         .select('status, submitted_at, review_notes')
         .eq('provider_id', user.id)
@@ -214,6 +226,44 @@ export default function VerificationPage() {
             <p className="font-semibold text-charcoal">You are verified</p>
             <p className="mt-1 text-sm text-neutral-500">Your badge shows on your profile. Nothing you submitted is public.</p>
           </div>
+        </div>
+      )}
+      {status === 'verified' && recheckDue && (
+        <div className="mt-6 space-y-4">
+          <div className="card-luxe p-5">
+            <div className="flex items-center gap-2">
+              <p className="font-semibold text-charcoal">Quick identity recheck</p>
+              <HelpTip text="A recheck is a short repeat of the same instant check you passed before. It keeps your badge, your account, and your earnings safe, and your next cash-out needs it done. Nothing about it shows on your profile." />
+            </div>
+            <p className="mt-1 text-sm leading-relaxed text-neutral-500">
+              We recheck identity from time to time to keep your account and earnings safe. It takes about two minutes.
+            </p>
+          </div>
+          {diditAvailable ? (
+            <div className="card-luxe p-5">
+              <div className="flex items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-muted">
+                  <Zap className="h-5 w-5 text-primary" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold text-charcoal">Instant verification</p>
+                  <p className="mt-0.5 text-[13px] leading-relaxed text-neutral-500">
+                    Verify in about a minute: photograph your ID, take a selfie, done. Most results arrive within minutes.
+                  </p>
+                </div>
+              </div>
+              {diditError && <p className="mt-3 rounded-2xl bg-red-50 px-4 py-3 text-sm text-red-600">{diditError}</p>}
+              <button onClick={startDidit} disabled={diditBusy} className="btn-luxe mt-3 inline-flex min-h-[44px] w-full items-center justify-center py-3 text-[15px] disabled:opacity-50">
+                {diditBusy ? 'Starting…' : 'Start instant verification'}
+              </button>
+            </div>
+          ) : (
+            <div className="card-luxe p-5">
+              <p className="text-sm leading-relaxed text-neutral-500">
+                Instant verification is not available right now. Our review team will let you know the next step here.
+              </p>
+            </div>
+          )}
         </div>
       )}
       {status === 'pending' && !done && (

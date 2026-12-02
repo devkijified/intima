@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
 import { notifyUsers } from '@/lib/push-server';
+import { markIdentityChecked } from '@/lib/verification/recheck';
 
 export const dynamic = 'force-dynamic';
 
@@ -95,6 +96,12 @@ export async function POST(req: NextRequest) {
     .eq('id', row.provider_id);
   if (profileError) {
     return NextResponse.json({ error: 'Decision saved, but the profile sync failed' }, { status: 500 });
+  }
+
+  // A passed check starts the 30-day identity recheck clock
+  // (migration 091). Bookkeeping only; the helper never throws.
+  if (approve) {
+    await markIdentityChecked(db, row.provider_id);
   }
 
   await db.from('admin_audit_logs').insert({

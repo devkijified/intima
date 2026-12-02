@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   Banknote, LayoutDashboard, Users, UserCheck, Heart, Flag, Settings,
-  LogOut, Radio, Mail, BookOpen, ShieldAlert, AlertTriangle, Lock,
+  LogOut, Radio, Mail, BookOpen, ShieldAlert, ShieldCheck, AlertTriangle, Lock,
   Trophy, Chart, ListChecks, Gift, Home, Tag, Ticket,
 } from '@/lib/icons'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -17,6 +17,7 @@ const ADMIN_NAV = [
   { href: '/admin/analytics', label: 'Analytics', Icon: Chart },
   { href: '/admin/users', label: 'Users', Icon: Users },
   { href: '/admin/verifications', label: 'Verifications', Icon: UserCheck },
+  { href: '/admin/safety', label: 'Safety', Icon: ShieldCheck },
   { href: '/admin/reports', label: 'Reports', Icon: Flag },
   { href: '/admin/errors', label: 'Errors', Icon: AlertTriangle },
   { href: '/admin/models', label: 'Companions', Icon: Heart },

@@ -16,6 +16,11 @@ interface CashoutRequest {
   created_at: string
 }
 
+interface Bank {
+  name: string
+  code: string
+}
+
 const STATUS_META: Record<string, { label: string; icon: typeof Clock; cls: string }> = {
   pending: { label: 'Pending review', icon: Clock, cls: 'text-amber-600 bg-amber-50 border-amber-200' },
   approved: { label: 'Approved: transfer coming', icon: CheckCircle2, cls: 'text-blue-600 bg-blue-50 border-blue-200' },
@@ -35,6 +40,10 @@ export default function EarningsPage() {
 
   const [coins, setCoins] = useState('')
   const [bankName, setBankName] = useState('')
+  const [bankCode, setBankCode] = useState('')
+  // null while the bank list loads (or after it fails): the form
+  // then keeps the free-text bank field and sends bankCode as null.
+  const [banks, setBanks] = useState<Bank[] | null>(null)
   const [accountNumber, setAccountNumber] = useState('')
   const [accountName, setAccountName] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -72,6 +81,24 @@ export default function EarningsPage() {
 
   useEffect(() => { refresh() }, [])
 
+  // Bank picker list, from Paystack via our API. A failed or empty
+  // answer leaves banks null and the free-text field in place.
+  useEffect(() => {
+    let live = true
+    ;(async () => {
+      try {
+        const res = await fetch('/api/cashout/banks')
+        const data = res.ok ? await res.json() : { banks: [] }
+        if (live && Array.isArray(data.banks) && data.banks.length > 0) {
+          setBanks(data.banks as Bank[])
+        }
+      } catch {
+        // Keep the free-text bank field.
+      }
+    })()
+    return () => { live = false }
+  }, [])
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     setSubmitting(true)
@@ -84,12 +111,13 @@ export default function EarningsPage() {
         body: JSON.stringify({
           coins: Number(coins),
           bankName, accountNumber, accountName,
+          bankCode: bankCode || null,
         }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Request failed')
       setDone(true)
-      setCoins(''); setBankName(''); setAccountNumber(''); setAccountName('')
+      setCoins(''); setBankName(''); setBankCode(''); setAccountNumber(''); setAccountName('')
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed')
@@ -153,11 +181,29 @@ export default function EarningsPage() {
         </label>
         <label className="mt-3 block">
           <span className="text-xs font-semibold text-neutral-500">Bank name</span>
-          <input
-            value={bankName} onChange={(e) => setBankName(e.target.value)} required
-            className="mt-1 w-full rounded-2xl border border-neutral-200 px-4 py-3 text-base outline-none focus:border-primary"
-            placeholder="GTBank"
-          />
+          {banks ? (
+            <select
+              value={bankCode}
+              onChange={(e) => {
+                const bank = banks.find((b) => b.code === e.target.value)
+                setBankCode(e.target.value)
+                setBankName(bank?.name ?? '')
+              }}
+              required
+              className="mt-1 w-full rounded-2xl border border-neutral-200 bg-white px-4 py-3 text-base outline-none focus:border-primary"
+            >
+              <option value="" disabled>Choose your bank</option>
+              {banks.map((b) => (
+                <option key={b.code} value={b.code}>{b.name}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              value={bankName} onChange={(e) => setBankName(e.target.value)} required
+              className="mt-1 w-full rounded-2xl border border-neutral-200 px-4 py-3 text-base outline-none focus:border-primary"
+              placeholder="GTBank"
+            />
+          )}
         </label>
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="block">

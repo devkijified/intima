@@ -33,6 +33,7 @@ import {
   makeCustomServiceId,
 } from '@/lib/services'
 import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
+import { HelpSheet } from '@/components/safety/HelpSheet'
 import { ngnForCoins } from '@/lib/utils/helpers'
 import { HelpTip } from '@/components/ui/Tooltip'
 import { PageHeader } from '@/app/(dashboard)/_components/PageHeader'
@@ -130,6 +131,13 @@ export default function ProfilePage() {
   const [role, setRole] = useState<string>('client')
   const [userId, setUserId] = useState<string | null>(null)
   const [form, setForm] = useState<ProviderForm>(EMPTY_FORM)
+  // The photos as loaded, so a save can tell whether the primary
+  // photo changed (a verified companion then owes an identity
+  // recheck; see /api/profile/photo-changed).
+  const [initialPhotos, setInitialPhotos] = useState<{ avatar: string; firstGallery: string }>({
+    avatar: '',
+    firstGallery: '',
+  })
   // Client-only fields
   const [clientName, setClientName] = useState('')
   const [clientAvatar, setClientAvatar] = useState('')
@@ -196,6 +204,10 @@ export default function ProfilePage() {
                 : '') ?? ''
           ),
           subPriceCoins: (profile as any)?.sub_price_coins?.toString() ?? '',
+        })
+        setInitialPhotos({
+          avatar: profile?.avatar_url ?? '',
+          firstGallery: (profile?.gallery_urls ?? [])[0] ?? '',
         })
       } else {
         setClientName(profile?.display_name ?? '')
@@ -395,6 +407,16 @@ export default function ProfilePage() {
         { onConflict: 'provider_id' }
       )
       if (prErr) throw prErr
+
+      // A new primary photo on a verified profile asks for a quick
+      // identity recheck. The server decides whether she is
+      // verified; this ping is fire and forget either way.
+      const savedAvatar = form.avatarUrl.trim()
+      const savedFirstGallery = gallery[0] ?? ''
+      if (savedAvatar !== initialPhotos.avatar || savedFirstGallery !== initialPhotos.firstGallery) {
+        setInitialPhotos({ avatar: savedAvatar, firstGallery: savedFirstGallery })
+        void fetch('/api/profile/photo-changed', { method: 'POST' }).catch(() => {})
+      }
 
       setSavedTick(true)
       setTimeout(() => setSavedTick(false), 2500)
@@ -1195,6 +1217,12 @@ export default function ProfilePage() {
               'Save profile'
             )}
           </button>
+
+          {/* Private help: a quiet line at the very bottom. Only
+              she and the support team ever see what it opens. */}
+          <div className="border-t border-neutral-200/70 pt-3">
+            <HelpSheet />
+          </div>
         </>
       ) : (
         /* ================= CLIENT VIEW ================= */

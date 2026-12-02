@@ -12,6 +12,7 @@ import { createClient } from '@/lib/supabase/client'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { MobileNav } from '@/components/nav/MobileNav'
 import { MessagesFab } from '@/components/nav/MessagesFab'
+import { SignalPing } from '@/components/safety/SignalPing'
 
 export default function DashboardLayout({
   children,
@@ -244,6 +245,9 @@ export default function DashboardLayout({
           unread count now that Comics holds the bar slot. */}
       <MobileNav />
       <MessagesFab />
+      {/* Once-per-session device/IP signal for shared-account
+          safety detection. Renders nothing. */}
+      <SignalPing />
     </div>
   )
 }
