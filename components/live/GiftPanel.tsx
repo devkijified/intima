@@ -104,6 +104,7 @@ export function GiftPanel({
   cohosts,
   giftMenu,
   initialGiftId,
+  initialRecipientId,
   initialView,
   onSend,
   onComboSummary,
@@ -118,6 +119,10 @@ export function GiftPanel({
   cohosts: Array<{ id: string; name: string }>
   giftMenu: Record<string, string>
   initialGiftId?: string | null
+  /** Who the chips start on (a match side the viewer tapped);
+   * null or absent starts on the host. The panel remounts per
+   * open, so the initial value applies per opening. */
+  initialRecipientId?: string | null
   initialView?: 'gifts' | 'packages'
   onSend: (gift: GiftCatalogItem, opts: GiftSendOptions) => Promise<GiftSendResult>
   onComboSummary: (gift: GiftCatalogItem, count: number) => void
@@ -137,7 +142,7 @@ export function GiftPanel({
   const [buying, setBuying] = useState<string | null>(null)
   const [buyError, setBuyError] = useState('')
   /** Who the next gifts go to: the host, or an accepted co-host. */
-  const [recipientId, setRecipientId] = useState<string | null>(null)
+  const [recipientId, setRecipientId] = useState<string | null>(initialRecipientId ?? null)
   /** Anonymous patron switch; starts from the saved profile
    * preference (profiles.gift_anonymous) once it loads. */
   const [anonymous, setAnonymous] = useState(false)

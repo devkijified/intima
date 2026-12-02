@@ -29,6 +29,8 @@ import { FanClubSheet } from '@/components/live/room/FanClubSheet'
 import { FanClubPrompt } from '@/components/live/room/FanClubPrompt'
 import { GoalBar } from '@/components/live/room/GoalBar'
 import type { LiveGoal } from '@/lib/live/goal'
+import { MatchBar } from '@/components/live/room/MatchBar'
+import type { LiveMatchState } from '@/lib/live/match'
 import GiftObjectIcon from '@/components/live/GiftObjectIcon'
 import { CoinPrice } from '@/components/live/CoinPrice'
 import type { GiftCatalogItem } from '@/components/live/giftTypes'
@@ -157,16 +159,6 @@ interface ChatMsg {
   /** Appointed moderator of the host, from the chat packet. */
   mod?: boolean
   gift?: boolean
-}
-
-interface PkBattleState {
-  id: string
-  status: string
-  endsAt: string
-  winnerSessionId: string | null
-  scores: { a: number; b: number }
-  mineIsA: boolean
-  opponent: { sessionId: string; hostName: string | null; title: string } | null
 }
 
 interface FloatingHeart {
@@ -393,7 +385,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [fanIds, setFanIds] = useState<Set<string>>(new Set())
   const hostIdRef = useRef<string | null>(null)
 
-  // Live depth: server-gated chat, pins, moderation, PK, co-hosts.
+  // Live depth: server-gated chat, pins, moderation, matches, co-hosts.
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set())
   const deletedRef = useRef<Set<string>>(new Set())
   const [pinnedText, setPinnedText] = useState<string | null>(null)
@@ -495,15 +487,59 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   >([])
   const [cohostUsername, setCohostUsername] = useState('')
   const [panelMsg, setPanelMsg] = useState('')
-  const [pkBattle, setPkBattle] = useState<PkBattleState | null>(null)
-  const [pkOptions, setPkOptions] = useState<{ id: string; label: string }[]>([])
-  const [pkOpponent, setPkOpponent] = useState('')
+  // Live Match (Phase 3 wave 3, replacing PK): the room's match
+  // state from /api/live/match, announced on the 'match' topic
+  // and scored inside send_live_gift (the scores ride the gift
+  // packets). No polling lives here anymore: the MatchBar keeps
+  // a 15 second safety read while a match is open.
+  const [match, setMatch] = useState<LiveMatchState | null>(null)
+  const matchRef = useRef<LiveMatchState | null>(null)
+  matchRef.current = match
+  const loadMatchRef = useRef<() => void>(() => {})
+  const matchPacketRef = useRef<
+    (p: {
+      type?: string
+      matchId?: string
+      fromName?: string
+      durationMinutes?: number
+      sessionId?: string
+      hostName?: string
+      message?: string
+    }) => void
+  >(() => {})
+  // A decline (or similar) line for the inviter, shown in the
+  // match slot until it fades.
+  const [matchNotice, setMatchNotice] = useState('')
+  // An incoming invite heard on the 'match' topic while hosting
+  // my own room (the inviter room's copy arrives through state).
+  const [matchInvite, setMatchInvite] = useState<{
+    matchId: string
+    fromName: string
+    durationMinutes: number
+    sessionId: string
+  } | null>(null)
+  const [matchInviteDismissed, setMatchInviteDismissed] = useState<string | null>(null)
+  const [matchBusy, setMatchBusy] = useState(false)
+  // Where an ended room's viewers should go next (the redirect
+  // packet), handed to the end screen.
+  const [matchRedirect, setMatchRedirect] = useState<{
+    sessionId: string
+    hostName: string
+  } | null>(null)
+  // Panel match form: Companions live now, the pick, the length.
+  const [matchOptions, setMatchOptions] = useState<
+    { userId: string; sessionId: string; name: string; avatar: string | null; title: string }[]
+  >([])
+  const [matchPick, setMatchPick] = useState('')
+  const [matchMinutes, setMatchMinutes] = useState(5)
+  // The match side a viewer last tapped on the bar or a stage
+  // tile: the gift panel opens with its Send to chips there.
+  const [giftSidePick, setGiftSidePick] = useState<string | null>(null)
   const [railStreams, setRailStreams] = useState<
     { id: string; title: string; name: string; avatar: string | null }[]
   >([])
   const railChatRef = useRef<HTMLDivElement>(null)
   const railStickRef = useRef(true)
-  const [, setPkTick] = useState(0)
   const [cohostInvite, setCohostInvite] = useState<'invited' | 'accepted' | null>(null)
   const [cohostBusy, setCohostBusy] = useState(false)
   const tilesRef = useRef<HTMLDivElement>(null)
@@ -976,6 +1012,12 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           policy?: string
           muted?: boolean
           request?: GuestEntry | null
+          matchId?: string
+          durationMinutes?: number
+          sessionId?: string
+          hostName?: string
+          message?: string
+          match?: { id?: string; scoreA?: number; scoreB?: number; endsAt?: string | null } | null
           giftId?: string
           qty?: number
           coins?: number
@@ -1018,6 +1060,24 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
             policy: parsed.policy,
             request: parsed.request ?? null,
             muted: parsed.muted,
+          })
+          return
+        }
+        if (parsed.topic === 'match') {
+          // Match announcements from the match route: invites
+          // (heard in the invitee's own room), starts, ends,
+          // declines, and the redirect that sends an ended
+          // room's viewers to the match. The handler lives
+          // below with the match actions; the ref keeps this
+          // parser free of ordering.
+          matchPacketRef.current({
+            type: parsed.type,
+            matchId: parsed.matchId,
+            fromName: parsed.fromName,
+            durationMinutes: parsed.durationMinutes,
+            sessionId: parsed.sessionId,
+            hostName: parsed.hostName,
+            message: parsed.message,
           })
           return
         }
@@ -1094,6 +1154,25 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
               })
             } else {
               goalReloadRef.current()
+            }
+          }
+          // Match scores ride the gift packet the same way:
+          // send_live_gift returns the scores it just wrote, so
+          // the bar moves with the gift that scored. A packet
+          // naming a match this client has not loaded yet asks
+          // for the full state instead.
+          const pm = parsed.match
+          if (pm && typeof pm.id === 'string') {
+            const cur = matchRef.current
+            if (cur && cur.id === pm.id) {
+              setMatch({
+                ...cur,
+                scoreA: typeof pm.scoreA === 'number' ? pm.scoreA : cur.scoreA,
+                scoreB: typeof pm.scoreB === 'number' ? pm.scoreB : cur.scoreB,
+                endsAt: pm.endsAt ?? cur.endsAt,
+              })
+            } else if (!cur) {
+              loadMatchRef.current()
             }
           }
           return
@@ -1279,7 +1358,8 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     guestSheetOpen ||
     fanClubOpen ||
     fanPromptOpen ||
-    showLiveEmoji
+    showLiveEmoji ||
+    (matchInvite !== null && matchInviteDismissed !== matchInvite.matchId)
   useEffect(() => {
     setPagerLocked(pagerLocked)
   }, [pagerLocked])
@@ -3027,63 +3107,192 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     router.push(`/models/live/ended?id=${id}`)
   }, [endingStream, id, router, teardownGlowPipeline])
 
-  const fetchPk = useCallback(async () => {
+  // One POST to the match route; throws with the route's own
+  // sentence so callers can show it as-is.
+  const matchPost = useCallback(
+    async (payload: Record<string, unknown>) => {
+      const res = await fetch('/api/live/match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const j = (await res.json().catch(() => ({}))) as {
+        error?: string
+        match?: LiveMatchState | null
+        sessionId?: string
+      }
+      if (!res.ok) throw new Error(j.error || 'Match action failed')
+      return j
+    },
+    []
+  )
+
+  // Refresh the room's match from the route. Runs once the room
+  // is live; packets and the MatchBar's safety read call it
+  // again. The GET also finalizes a match whose clock ran out.
+  const loadMatch = useCallback(async () => {
     try {
-      const res = await fetch(`/api/live/pk?sessionId=${id}`)
+      const res = await fetch(
+        `/api/live/match?sessionId=${encodeURIComponent(id)}`
+      )
       if (!res.ok) return
-      const j = await res.json()
-      setPkBattle((j.battle as PkBattleState | null) ?? null)
+      const j = (await res.json()) as { match?: LiveMatchState | null }
+      setMatch(j.match ?? null)
     } catch {
-      /* polling is best effort */
+      /* match display is best effort; packets keep it fresh */
     }
   }, [id])
+  loadMatchRef.current = () => {
+    void loadMatch()
+  }
 
   useEffect(() => {
-    if (phase !== 'live') return
-    fetchPk()
-    const t = window.setInterval(fetchPk, 5000)
-    return () => window.clearInterval(t)
-  }, [phase, fetchPk])
+    if (phase === 'live') void loadMatch()
+  }, [phase, loadMatch])
 
-  // One second ticker so the PK countdown moves between polls.
-  useEffect(() => {
-    if (!pkBattle || pkBattle.status !== 'active') return
-    const t = window.setInterval(() => setPkTick((n) => n + 1), 1000)
-    return () => window.clearInterval(t)
-  }, [pkBattle])
+  // Match packets (server-authored, topic 'match'): invites are
+  // heard in the invitee's own room, everything else lands in
+  // the inviter's room and simply asks for the fresh state.
+  const handleMatchPacket = useCallback(
+    (p: {
+      type?: string
+      matchId?: string
+      fromName?: string
+      durationMinutes?: number
+      sessionId?: string
+      hostName?: string
+      message?: string
+    }) => {
+      if (p.type === 'invite') {
+        // Only the host of THIS room can be the invitee: the
+        // packet was published to her own room by name.
+        if (p.matchId && myIdRef.current && myIdRef.current === hostIdRef.current) {
+          setMatchInvite({
+            matchId: p.matchId,
+            fromName: p.fromName ?? 'A Companion',
+            durationMinutes: p.durationMinutes ?? 5,
+            sessionId: p.sessionId ?? '',
+          })
+        }
+        return
+      }
+      if (p.type === 'redirect') {
+        if (p.sessionId) {
+          setMatchRedirect({
+            sessionId: p.sessionId,
+            hostName: p.hostName ?? 'Companion',
+          })
+        }
+        return
+      }
+      if (p.type === 'declined') {
+        setMatch(null)
+        if (p.message) {
+          setMatchNotice(p.message)
+          window.setTimeout(() => setMatchNotice(''), 8000)
+        }
+        return
+      }
+      // invited, started, ended: reload the stored state.
+      loadMatchRef.current()
+    },
+    []
+  )
+  matchPacketRef.current = handleMatchPacket
 
-  // Load PK opponent options when the host opens the control panel.
+  // Answer an incoming invite. Accepting ends my own live (the
+  // route does the teardown) and moves me to the inviter's
+  // room, where the guests restore path puts me on stage; when
+  // I was already watching that room, I simply stay and the
+  // same restore runs here.
+  const acceptMatch = useCallback(
+    async (invite: { matchId: string; sessionId: string }) => {
+      if (matchBusy) return
+      setMatchBusy(true)
+      try {
+        const j = await matchPost({ action: 'accept', matchId: invite.matchId })
+        setMatchInvite(null)
+        setMatchInviteDismissed(invite.matchId)
+        const target = j.sessionId ?? invite.sessionId
+        if (target && target !== id) {
+          router.push(`/live/${target}`)
+        } else {
+          void loadMatch()
+          // Force the guests restore below to re-grant: this
+          // mount may already have restored an older (audio)
+          // guest row, and the match needs the video grant.
+          restoredGuestRef.current = false
+          loadGuestsRef.current()
+        }
+      } catch (e) {
+        showChatError(e instanceof Error ? e.message : 'Could not accept the match.')
+      } finally {
+        setMatchBusy(false)
+      }
+    },
+    [id, matchBusy, matchPost, loadMatch, router, showChatError]
+  )
+
+  const declineMatch = useCallback(
+    async (invite: { matchId: string }) => {
+      if (matchBusy) return
+      setMatchBusy(true)
+      try {
+        await matchPost({ action: 'decline', matchId: invite.matchId })
+      } catch {
+        /* the invite closes either way */
+      } finally {
+        setMatchBusy(false)
+      }
+      setMatchInvite(null)
+      setMatchInviteDismissed(invite.matchId)
+      setMatch((cur) => (cur && cur.id === invite.matchId ? null : cur))
+    },
+    [matchBusy, matchPost]
+  )
+
+  const leaveMatch = useCallback(async () => {
+    const cur = matchRef.current
+    if (!cur || cur.status !== 'active' || matchBusy) return
+    setMatchBusy(true)
+    try {
+      const j = await matchPost({ action: 'leave', matchId: cur.id })
+      if (j.match) setMatch(j.match)
+      else void loadMatch()
+    } catch (e) {
+      showChatError(e instanceof Error ? e.message : 'Could not leave the match.')
+    } finally {
+      setMatchBusy(false)
+    }
+  }, [matchBusy, matchPost, loadMatch, showChatError])
+
+  // Load the invitable Companions (live now, verified, not in a
+  // match) when the host opens the control panel.
   useEffect(() => {
     if (!panelOpen || !myId || myId !== hostId) return
     let live = true
     ;(async () => {
-      const { data } = await supabase
-        .from('live_sessions')
-        .select('id, title, provider_id')
-        .eq('status', 'live')
-        .neq('id', id)
-      if (!live || !data) return
-      const rows = data as { id: string; title: string; provider_id: string }[]
-      const names = new Map<string, string>()
-      if (rows.length > 0) {
-        const { data: profs } = await supabase
-          .from('profiles')
-          .select('id, display_name')
-          .in('id', rows.map((r) => r.provider_id))
-        ;(profs ?? []).forEach((p: { id: string; display_name: string | null }) =>
-          names.set(p.id, p.display_name ?? 'Companion')
-        )
+      try {
+        const res = await fetch('/api/live/match?live=1')
+        if (!res.ok) return
+        const j = (await res.json()) as {
+          companions?: {
+            userId: string
+            sessionId: string
+            name: string
+            avatar: string | null
+            title: string
+          }[]
+        }
+        if (live && Array.isArray(j.companions)) setMatchOptions(j.companions)
+      } catch {
+        /* the panel simply lists nobody */
       }
-      if (!live) return
-      setPkOptions(
-        rows.map((r) => ({ id: r.id, label: `${names.get(r.provider_id) ?? 'Companion'}: ${r.title}` }))
-      )
     })()
     return () => {
       live = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panelOpen, myId, hostId, id])
+  }, [panelOpen, myId, hostId])
 
   // Co-host accept, two roads. An invite that arrived through
   // the guests system is answered on the guests route: the server
@@ -3498,7 +3707,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     // Every viewer gets the full end screen (Phase 1.4).
     const endedIsMine = !!stream && !!myId && stream.provider_id === myId
     if (!endedIsMine) {
-      return <EndedScreen sessionId={id} myId={myId} />
+      return <EndedScreen sessionId={id} myId={myId} matchRedirect={matchRedirect} />
     }
     return (
       <div className="live-theme fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-live-void px-6">
@@ -3827,15 +4036,42 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     </>
   )
   const visibleMessages = messages.filter((m) => !deletedIds.has(m.id))
-  const pkMine = pkBattle ? (pkBattle.mineIsA ? pkBattle.scores.a : pkBattle.scores.b) : 0
-  const pkTheirs = pkBattle ? (pkBattle.mineIsA ? pkBattle.scores.b : pkBattle.scores.a) : 0
-  const pkSecondsLeft = pkBattle
-    ? Math.max(0, Math.round((new Date(pkBattle.endsAt).getTime() - Date.now()) / 1000))
-    : 0
-  const pkTimeLeft = `${Math.floor(pkSecondsLeft / 60)}:${String(pkSecondsLeft % 60).padStart(2, '0')}`
-  const pkIWon = !!pkBattle && pkBattle.winnerSessionId === id
-  const pkTheyWon =
-    !!pkBattle && !!pkBattle.opponent && pkBattle.winnerSessionId === pkBattle.opponent.sessionId
+  // The invite sheet's subject: an invite heard by packet in my
+  // own room, or this room's pending match naming me as the
+  // invitee. Dismissal is per match, so a fresh invite reopens.
+  const incomingInvite = (() => {
+    if (matchInvite && matchInviteDismissed !== matchInvite.matchId) {
+      return matchInvite
+    }
+    if (
+      match &&
+      match.status === 'pending' &&
+      myId &&
+      match.hostB.id === myId &&
+      !isHostMe &&
+      matchInviteDismissed !== match.id
+    ) {
+      return {
+        matchId: match.id,
+        fromName: match.hostA.name,
+        durationMinutes: Math.max(1, Math.round(match.durationSeconds / 60)),
+        sessionId: id,
+      }
+    }
+    return null
+  })()
+  // The gift panel's Send to list: the publishing co-hosts, with
+  // the match's invitee merged in while a match runs, so her
+  // side is giftable even before her camera lands. (The room
+  // host is the panel's own first chip, and nobody gifts
+  // herself, so neither is merged.)
+  const giftCohosts = (() => {
+    if (!match || match.status !== 'active') return cohosts
+    const invitee = match.hostB
+    if (invitee.id === hostId || invitee.id === myId) return cohosts
+    if (cohosts.some((c) => c.id === invitee.id)) return cohosts
+    return [...cohosts, { id: invitee.id, name: invitee.name }]
+  })()
 
   return (
     <div className="live-theme fixed inset-0 z-[70] flex w-full bg-live-void lg:relative lg:mx-auto lg:h-[calc(100dvh-5rem)] lg:max-w-none">
@@ -3982,30 +4218,24 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           </>
         }
         matchSlot={
-          pkBattle && pkBattle.status === 'active' ? (
-            <div className="flex w-full items-center justify-between gap-2 rounded-2xl bg-black/60 px-3 py-2 backdrop-blur-sm">
-              <span className="text-sm font-bold text-white">
-                PK · You <span className="text-gold">{pkMine.toLocaleString()}</span>
-              </span>
-              <span className="rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">
-                {pkTimeLeft}
-              </span>
-              {pkBattle.opponent ? (
-                <Link href={`/live/${pkBattle.opponent.sessionId}`} className="truncate text-sm font-bold text-white">
-                  <span className="text-gold">{pkTheirs.toLocaleString()}</span>{' '}
-                  {pkBattle.opponent.hostName ?? 'Opponent'}
-                </Link>
-              ) : (
-                <span className="text-sm font-bold text-white">{pkTheirs.toLocaleString()}</span>
-              )}
-            </div>
-          ) : pkBattle && pkBattle.status === 'finished' ? (
-            <div className="w-full rounded-2xl bg-gold px-3 py-2 text-center text-sm font-bold text-charcoal">
-              {pkIWon
-                ? 'You won the PK battle!'
-                : pkTheyWon
-                  ? `${pkBattle.opponent?.hostName ?? 'Your opponent'} won the PK battle`
-                  : 'The PK battle ended in a tie'}
+          match ? (
+            <MatchBar
+              sessionId={id}
+              match={match}
+              myId={myId}
+              onMatch={setMatch}
+              onPickSide={(userId) => {
+                setGiftSidePick(userId)
+                openGiftPanel('gifts')
+              }}
+              onLeave={() => void leaveMatch()}
+              onAnswerInvite={() => {
+                if (match) setMatchInviteDismissed(null)
+              }}
+            />
+          ) : matchNotice ? (
+            <div className="w-full max-w-md rounded-2xl bg-black/60 px-3 py-2 backdrop-blur-sm">
+              <p className="text-sm font-semibold text-white">{matchNotice}</p>
             </div>
           ) : null
         }
@@ -4265,6 +4495,49 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
               </button>
               <button onClick={() => setMoreOpen(false)} className="min-h-[44px] w-full py-2 text-sm text-white/55">
                 Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Match invite sheet: a host live in her own room (or
+          watching the inviter's room) answers a Live Match
+          invite. Accepting ends her own live on the server and
+          moves her to the inviter's stage; declining tells the
+          inviter she is not ready. */}
+      {incomingInvite && (
+        <div className="absolute inset-0 z-40 flex items-end justify-center bg-black/60">
+          <div className="w-full max-w-md rounded-t-3xl border-t border-white/10 bg-live-surface p-5 pb-[max(2rem,env(safe-area-inset-bottom))]">
+            <p className="text-sm font-bold text-white">Live Match invite</p>
+            <p className="mt-2 text-sm leading-relaxed text-white/65">
+              {incomingInvite.fromName} invites you to a Live Match for{' '}
+              {incomingInvite.durationMinutes} minutes.
+            </p>
+            <p className="mt-2 text-sm leading-relaxed text-white/55">
+              Accepting ends this live and puts you on {incomingInvite.fromName}&rsquo;s
+              stage. Your viewers will be sent to the match room.
+            </p>
+            <div className="mt-4 space-y-2">
+              <button
+                onClick={() => void acceptMatch(incomingInvite)}
+                disabled={matchBusy}
+                className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-primary px-4 py-3 text-sm font-bold text-white disabled:opacity-60"
+              >
+                {matchBusy ? 'One moment...' : 'Accept match'}
+              </button>
+              <button
+                onClick={() => void declineMatch(incomingInvite)}
+                disabled={matchBusy}
+                className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-white/10 px-4 py-3 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                Decline
+              </button>
+              <button
+                onClick={() => setMatchInviteDismissed(incomingInvite.matchId)}
+                className="min-h-[44px] w-full py-2 text-sm text-white/55"
+              >
+                Not now
               </button>
             </div>
           </div>
@@ -4761,58 +5034,88 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                   </div>
                 </div>
 
-                {/* PK battle */}
+                {/* Live Match */}
                 <div id="panel-sec-match" className="scroll-mt-2">
                   <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
-                    PK battle
-                    <HelpTip text="A PK is a 10 minute gift contest against another live host. Viewers on both sides send gifts, the host with the most gift coins wins, and every gift still pays out as normal earnings." />
+                    Live Match
+                    <HelpTip text="A Live Match is a timed gift contest with another live Companion. She joins your stage, viewers gift either side, and the host with the most gift points when the clock runs out wins. Every gift still pays out as normal earnings." />
                   </p>
-                  {pkBattle && pkBattle.status === 'active' ? (
+                  {match && match.status === 'pending' ? (
                     <p className="mt-2 text-sm text-white">
-                      Battle running against {pkBattle.opponent?.hostName ?? 'your opponent'}. Ends in{' '}
-                      {pkTimeLeft}.
+                      Invite sent to {match.hostB.name}. Waiting for her to answer.
                     </p>
-                  ) : pkOptions.length === 0 ? (
-                    <p className="mt-2 text-sm text-white/55">No other streams are live right now.</p>
-                  ) : (
-                    <div className="mt-2 flex gap-2">
-                      <select
-                        value={pkOpponent}
-                        onChange={(e) => setPkOpponent(e.target.value)}
-                        className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
-                      >
-                        <option value="">Pick an opponent stream</option>
-                        {pkOptions.map((o) => (
-                          <option key={o.id} value={o.id}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
+                  ) : match && match.status === 'active' ? (
+                    <div className="mt-2">
+                      <p className="text-sm text-white">
+                        Match running against{' '}
+                        {match.hostA.id === myId ? match.hostB.name : match.hostA.name}. Most
+                        gift points when the clock runs out wins.
+                      </p>
                       <button
-                        disabled={!pkOpponent}
-                        onClick={async () => {
-                          try {
-                            const res = await fetch('/api/live/pk', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                sessionId: id,
-                                opponentSessionId: pkOpponent,
-                                durationMinutes: 10,
-                              }),
-                            })
-                            const j = await res.json().catch(() => ({}))
-                            if (!res.ok) throw new Error(j.error || 'Could not start PK')
-                            setPkBattle(j.battle as PkBattleState)
-                            setPanelMsg('PK battle started. Ten minutes, most gift coins wins.')
-                          } catch (e) {
-                            setPanelMsg(e instanceof Error ? e.message : 'Could not start PK')
-                          }
-                        }}
-                        className="shrink-0 min-h-[44px] rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
+                        onClick={() => void leaveMatch()}
+                        disabled={matchBusy}
+                        className="mt-2 min-h-[44px] w-full rounded-xl bg-white/10 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
                       >
-                        Start PK
+                        Leave match
                       </button>
+                    </div>
+                  ) : matchOptions.length === 0 ? (
+                    <p className="mt-2 text-sm text-white/55">No other Companions are live right now.</p>
+                  ) : (
+                    <div className="mt-2 space-y-2">
+                      <div className="flex gap-2">
+                        <select
+                          value={matchPick}
+                          onChange={(e) => setMatchPick(e.target.value)}
+                          className="min-w-0 min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-base text-white placeholder:text-white/35 outline-none focus:border-primary md:text-sm"
+                        >
+                          <option value="">Pick a Companion</option>
+                          {matchOptions.map((o) => (
+                            <option key={o.userId} value={o.userId}>
+                              {o.name}: {o.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex gap-2">
+                        {[3, 5, 10].map((m) => (
+                          <button
+                            key={m}
+                            onClick={() => setMatchMinutes(m)}
+                            aria-pressed={matchMinutes === m}
+                            className={
+                              matchMinutes === m
+                                ? 'min-h-[44px] flex-1 rounded-xl bg-primary px-3 py-2 text-sm font-bold text-white'
+                                : 'min-h-[44px] flex-1 rounded-xl bg-white/10 px-3 py-2 text-sm font-semibold text-white'
+                            }
+                          >
+                            {m} min
+                          </button>
+                        ))}
+                        <button
+                          disabled={!matchPick || matchBusy}
+                          onClick={async () => {
+                            try {
+                              const j = await matchPost({
+                                action: 'invite',
+                                sessionId: id,
+                                targetUserId: matchPick,
+                                durationMinutes: matchMinutes,
+                              })
+                              if (j.match) setMatch(j.match)
+                              const picked = matchOptions.find((o) => o.userId === matchPick)
+                              setPanelMsg(
+                                `Match invite sent to ${picked?.name ?? 'your opponent'}.`
+                              )
+                            } catch (e) {
+                              setPanelMsg(e instanceof Error ? e.message : 'Could not send the invite')
+                            }
+                          }}
+                          className="shrink-0 min-h-[44px] rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
+                        >
+                          Invite
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -5078,9 +5381,12 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           catalog={catalog}
           balance={balance}
           hostName={hostName}
-          cohosts={cohosts}
+          cohosts={giftCohosts}
           giftMenu={hostGiftMenu}
           initialGiftId={barGiftId ?? giftReturnId}
+          initialRecipientId={
+            giftSidePick && giftSidePick !== hostId ? giftSidePick : null
+          }
           initialView={giftPanelView}
           onSend={sendGiftTracked}
           onComboSummary={handleComboSummary}

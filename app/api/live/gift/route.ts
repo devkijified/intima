@@ -43,6 +43,7 @@ interface GiftResult {
   fan_points: number | null;
   fan_level: number | null;
   goal?: unknown;
+  match?: { id: string; scoreA: number; scoreB: number; endsAt: string | null } | null;
   idempotent_replay?: boolean;
 }
 
@@ -223,6 +224,10 @@ export async function POST(req: NextRequest) {
           level: result.gifter_level,
         },
         goal: result.goal ?? null,
+        // Match scores ride the gift packet too (migration 097
+        // returns them from the money function), so the match
+        // bar moves with the gift that scored, no polling.
+        match: result.match ?? null,
       };
       await svc.sendData(
         roomName,

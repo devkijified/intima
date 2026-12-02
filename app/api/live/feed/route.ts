@@ -105,8 +105,8 @@ export async function GET(req: NextRequest) {
         .select('provider_id')
         .eq('follower_id', user.id),
       service
-        .from('pk_battles')
-        .select('session_a, session_b')
+        .from('live_matches')
+        .select('session_id')
         .eq('status', 'active')
         .gt('ends_at', nowIso),
       service
@@ -129,9 +129,8 @@ export async function GET(req: NextRequest) {
       (followRows ?? []).map((r: { provider_id: string }) => r.provider_id)
     );
     const matchSessions = new Set<string>();
-    for (const b of (battleRows ?? []) as { session_a: string; session_b: string }[]) {
-      matchSessions.add(b.session_a);
-      matchSessions.add(b.session_b);
+    for (const b of (battleRows ?? []) as { session_id: string }[]) {
+      matchSessions.add(b.session_id);
     }
     const boostedHosts = new Set(
       (boostRows ?? []).map((r: { provider_id: string }) => r.provider_id)

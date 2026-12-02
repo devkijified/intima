@@ -86,6 +86,33 @@ export async function readGuestLimits(
   return { audioMax, videoMax };
 }
 
+/** The only durations a Live Match runs for, in minutes. */
+export const MATCH_DURATIONS_MINUTES = [3, 5, 10] as const;
+export const MATCH_DEFAULT_MINUTES = 5;
+
+/**
+ * The default match length from platform_settings
+ * (match_default_minutes), held to the allowed durations: a
+ * stored value outside 3, 5 or 10 falls back to 5, the same
+ * defensive shape as the other settings readers here.
+ */
+export async function readMatchDefaultMinutes(
+  service: ServiceClient
+): Promise<number> {
+  try {
+    const { data } = await service
+      .from('platform_settings')
+      .select('value')
+      .eq('key', 'match_default_minutes')
+      .maybeSingle();
+    const n = Number((data as { value?: unknown } | null)?.value);
+    if ((MATCH_DURATIONS_MINUTES as readonly number[]).includes(n)) return n;
+  } catch (e) {
+    console.error('[live/access] match default read failed, using 5', e);
+  }
+  return MATCH_DEFAULT_MINUTES;
+}
+
 /**
  * A teaser is a poster URL the host provides: only http(s) links
  * are stored, anything else becomes no teaser.

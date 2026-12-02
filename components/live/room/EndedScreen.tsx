@@ -38,6 +38,7 @@ interface EndedSession {
   title: string
   startedAt: string | null
   endedAt: string | null
+  endedReason: string | null
 }
 
 interface NextScheduled {
@@ -73,13 +74,21 @@ function formatWhen(iso: string): string {
 export function EndedScreen({
   sessionId,
   myId,
+  matchRedirect,
 }: {
   sessionId: string
   myId: string | null
+  /** Set when the room heard the match redirect packet before
+   * it ended; the fetch below is the fallback for viewers whose
+   * client missed the packet. */
+  matchRedirect?: { sessionId: string; hostName: string } | null
 }) {
   const router = useRouter()
   const supabase = createClient()
   const [session, setSession] = useState<EndedSession | null>(null)
+  const [redirect, setRedirect] = useState<{ sessionId: string; hostName: string } | null>(
+    matchRedirect ?? null
+  )
   const [loaded, setLoaded] = useState(false)
   const [nextRooms, setNextRooms] = useState<FeedRoom[]>([])
   const [scheduled, setScheduled] = useState<NextScheduled | null>(null)
@@ -98,7 +107,7 @@ export function EndedScreen({
     ;(async () => {
       const { data: row } = await supabase
         .from('live_sessions')
-        .select('id, provider_id, title, started_at, ended_at')
+        .select('id, provider_id, title, started_at, ended_at, ended_reason')
         .eq('id', sessionId)
         .maybeSingle()
       if (!live) return
@@ -121,6 +130,7 @@ export function EndedScreen({
         title: row.title ?? 'Live',
         startedAt: row.started_at ?? null,
         endedAt: row.ended_at ?? null,
+        endedReason: row.ended_reason ?? null,
       })
       setLoaded(true)
     })()
@@ -129,6 +139,36 @@ export function EndedScreen({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId])
+
+  // Match redirect: when this live ended because its host
+  // accepted a Live Match elsewhere, the way over comes from
+  // the packet (the prop) or from the match route, which knows
+  // the match this session's host joined as the invitee.
+  useEffect(() => {
+    if (matchRedirect) setRedirect(matchRedirect)
+  }, [matchRedirect])
+
+  useEffect(() => {
+    if (redirect || session?.endedReason !== 'match') return
+    let live = true
+    ;(async () => {
+      try {
+        const res = await fetch(
+          `/api/live/match?sessionId=${encodeURIComponent(sessionId)}`
+        )
+        if (!res.ok) return
+        const j = (await res.json()) as {
+          redirect?: { sessionId: string; hostName: string } | null
+        }
+        if (live && j.redirect) setRedirect(j.redirect)
+      } catch {
+        /* the screen stands without the redirect */
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [redirect, session?.endedReason, sessionId])
 
   // The next rooms worth offering, from the same ranked feed
   // the pager swipes through.
@@ -274,6 +314,24 @@ export function EndedScreen({
             </span>
           )}
         </div>
+
+        {redirect && (
+          <div className="live-glass mt-6 rounded-3xl p-4 text-center">
+            <p className="text-sm font-bold text-white">
+              {hostName} is in a Live Match now
+            </p>
+            <p className="mt-1 text-sm text-white/65">
+              The live moved into a match with {redirect.hostName}. Join the
+              room to keep watching.
+            </p>
+            <button
+              onClick={() => openRoom(redirect.sessionId)}
+              className="mt-3 flex min-h-[48px] w-full items-center justify-center rounded-full bg-primary py-3 text-sm font-bold text-white shadow-live-glow active:scale-[0.98]"
+            >
+              Watch the match
+            </button>
+          </div>
+        )}
 
         {!isSelf && hostId && (
           <div className="mt-6 flex flex-col gap-2">
