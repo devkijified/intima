@@ -26,6 +26,13 @@ import {
  * whose session never ended, is skipped this round and left
  * for tomorrow.
  *
+ * Held rows are out of the sweep entirely (migration 106):
+ * a recording under an open report or investigation is never
+ * selected, never finalized and never deleted here, however
+ * far past its expiry it sits. The response counts them as
+ * 'held' so a run can show what it deliberately left alone.
+ * Releasing the hold is what returns a row to the sweep.
+ *
  * Auth: callers send `Authorization: Bearer <CRON_SECRET>`,
  * same as the other cron routes, with the platform_settings
  * reminder_cron_secret token accepted alongside it (the
@@ -40,12 +47,22 @@ async function run() {
   );
 
   const nowIso = new Date().toISOString();
+  // Held rows are counted for the response, then excluded from
+  // the selection itself: the sweep never touches them.
+  const { count: heldCount } = await svc
+    .from('live_safety_recordings')
+    .select('id', { count: 'exact', head: true })
+    .lt('expires_at', nowIso)
+    .eq('hold', true);
+  const held = heldCount ?? 0;
+
   const { data } = await svc
     .from('live_safety_recordings')
     .select(
       'id, session_id, host_id, egress_id, storage_path, status, shared_with_replay, created_at, expires_at'
     )
     .lt('expires_at', nowIso)
+    .eq('hold', false)
     .order('expires_at', { ascending: true })
     .limit(200);
 
@@ -116,7 +133,7 @@ async function run() {
     deleted++;
   }
 
-  return NextResponse.json({ ok: true, deleted, filesDeleted, skipped });
+  return NextResponse.json({ ok: true, deleted, filesDeleted, skipped, held });
 }
 
 async function authorized(req: NextRequest): Promise<boolean> {

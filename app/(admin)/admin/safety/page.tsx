@@ -29,6 +29,9 @@ interface SafetyRecording {
   sharedWithReplay: boolean
   createdAt: string
   expiresAt: string
+  hold: boolean
+  holdReason: string | null
+  heldAt: string | null
 }
 
 const FLAG_LABELS: Record<string, string> = {
@@ -60,6 +63,7 @@ export default function AdminSafetyPage() {
   const [recordings, setRecordings] = useState<SafetyRecording[]>([])
   const [watching, setWatching] = useState<{ url: string; title: string } | null>(null)
   const [watchBusy, setWatchBusy] = useState<string | null>(null)
+  const [holdBusy, setHoldBusy] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [acting, setActing] = useState<string | null>(null)
   const [rescanning, setRescanning] = useState(false)
@@ -91,6 +95,17 @@ export default function AdminSafetyPage() {
         title: `${rec.hostName}${rec.sessionTitle ? ` · ${rec.sessionTitle}` : ''}`,
       })
     }
+  }
+
+  const toggleHold = async (rec: SafetyRecording) => {
+    setHoldBusy(rec.id)
+    const res = await fetch('/api/admin/safety-recordings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: rec.id, action: rec.hold ? 'release' : 'hold' }),
+    })
+    setHoldBusy(null)
+    if (res.ok) await load()
   }
 
   useEffect(() => { void load() }, [])
@@ -284,21 +299,45 @@ export default function AdminSafetyPage() {
                     })}{' '}
                     · {r.status}
                   </p>
+                  {r.hold && (
+                    <p className="mt-2">
+                      <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                        Held{r.holdReason === 'report' ? ' · open report' : ' · by an admin'}
+                      </span>
+                      <span className="ml-2 text-xs text-gray-400">
+                        Kept past its 14 days until the hold is released.
+                      </span>
+                    </p>
+                  )}
                 </div>
-                {r.status === 'ready' && (
+                <div className="flex shrink-0 flex-col gap-2">
+                  {r.status === 'ready' && (
+                    <button
+                      onClick={() => void watch(r)}
+                      disabled={watchBusy === r.id}
+                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-[#AC244D] px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+                    >
+                      {watchBusy === r.id ? (
+                        <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Play aria-hidden className="h-4 w-4" />
+                      )}
+                      Watch
+                    </button>
+                  )}
                   <button
-                    onClick={() => void watch(r)}
-                    disabled={watchBusy === r.id}
-                    className="flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#AC244D] px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+                    onClick={() => void toggleHold(r)}
+                    disabled={holdBusy === r.id}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-amber-300 px-4 py-2 text-sm font-medium text-amber-700 disabled:opacity-60"
                   >
-                    {watchBusy === r.id ? (
+                    {holdBusy === r.id ? (
                       <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
                     ) : (
-                      <Play aria-hidden className="h-4 w-4" />
+                      <ShieldCheck aria-hidden className="h-4 w-4" />
                     )}
-                    Watch
+                    {r.hold ? 'Release hold' : 'Hold'}
                   </button>
-                )}
+                </div>
               </div>
             </div>
           ))}

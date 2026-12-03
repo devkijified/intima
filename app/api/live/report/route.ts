@@ -104,6 +104,26 @@ export async function POST(req: NextRequest) {
     });
     if (error) throw error;
 
+    // The report opens a case against this live, so its safety
+    // recording (migration 105, hold columns in 106) is held
+    // out of the 14 day retention sweep until an admin releases
+    // it. Best effort in its own try/catch: a missing row (the
+    // storage keys are absent, or this is a Fans Lounge room,
+    // which is never recorded) simply means there is nothing to
+    // hold, and a failure here must never fail the report.
+    try {
+      await service
+        .from('live_safety_recordings')
+        .update({
+          hold: true,
+          held_at: new Date().toISOString(),
+          hold_reason: 'report',
+        })
+        .eq('session_id', sessionId);
+    } catch (e) {
+      console.error('[live/report] safety recording hold failed', e);
+    }
+
     // The 092 trigger may have put the session on hold with
     // that insert (grave reason, or the third reporter inside
     // 5 minutes). Re-read and tell the room when it did, so

@@ -42,7 +42,9 @@ export function ConsentSheet({ onDone }: { onDone: () => void }) {
         </h2>
         <p className="mt-2 text-sm leading-relaxed text-white/70">
           This is an adult space for people 18 and over. Respect the
-          Companion. No recording, no sharing, no contact outside Intima.
+          Companion, and keep all contact inside Intima. Public and
+          ticketed lives are recorded for safety and kept for 14 days.
+          Fans Lounge lives and private shows are never recorded.
         </p>
         <button
           onClick={accept}

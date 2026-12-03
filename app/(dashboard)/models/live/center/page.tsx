@@ -360,6 +360,39 @@ export default function LiveCenterPage() {
     }
   }
 
+  // Cancelling a scheduled live is a two-tap confirm, like the
+  // room's End flow: the first tap arms the button, the second
+  // calls DELETE /api/live/schedule and drops the row.
+  const [cancelArm, setCancelArm] = useState<string | null>(null)
+  const [cancelBusy, setCancelBusy] = useState<string | null>(null)
+  const [cancelMsg, setCancelMsg] = useState('')
+
+  const cancelScheduled = async (s: CenterData['scheduled'][number]) => {
+    if (cancelBusy) return
+    if (cancelArm !== s.id) {
+      setCancelArm(s.id)
+      setCancelMsg('')
+      return
+    }
+    setCancelBusy(s.id)
+    try {
+      const res = await fetch('/api/live/schedule', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: s.id }),
+      })
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error((j as { error?: string }).error || 'Could not cancel this live')
+      setData((d) => (d ? { ...d, scheduled: d.scheduled.filter((x) => x.id !== s.id) } : d))
+      setCancelArm(null)
+      setCancelMsg('Scheduled live cancelled.')
+    } catch (e) {
+      setCancelMsg(e instanceof Error ? e.message : 'Could not cancel this live')
+    } finally {
+      setCancelBusy(null)
+    }
+  }
+
   return (
     <div className="live-theme -mx-4 -my-8 min-h-full bg-live-void px-4 py-8 pb-28 sm:-mx-6 md:pb-10">
       <div className="mx-auto max-w-xl space-y-6">
@@ -456,9 +489,8 @@ export default function LiveCenterPage() {
               )}
             </Card>
 
-            {/* Scheduled lives. There is no cancel endpoint yet:
-                scheduling lives in the studio, and this card says
-                so plainly instead of faking a button. */}
+            {/* Scheduled lives: scheduling happens in the studio;
+                cancelling happens here, behind a two-tap confirm. */}
             <Card icon={<Calendar className="h-5 w-5 text-primary" aria-hidden />} title="Scheduled lives">
               {data.scheduled.length === 0 ? (
                 <p className="mt-2 text-sm text-white/55">Nothing scheduled right now.</p>
@@ -476,10 +508,26 @@ export default function LiveCenterPage() {
                             ? 'Ticketed Room'
                             : 'Open Live'}
                       </p>
+                      <button
+                        onClick={() => void cancelScheduled(s)}
+                        disabled={cancelBusy === s.id}
+                        className={`mt-3 flex min-h-[44px] w-full items-center justify-center rounded-full py-2.5 text-sm font-bold disabled:opacity-60 ${
+                          cancelArm === s.id
+                            ? 'bg-red-500/90 text-white'
+                            : 'bg-white/10 text-white'
+                        }`}
+                      >
+                        {cancelBusy === s.id
+                          ? 'Cancelling...'
+                          : cancelArm === s.id
+                            ? 'Tap again to cancel'
+                            : 'Cancel this live'}
+                      </button>
                     </li>
                   ))}
                 </ul>
               )}
+              {cancelMsg && <p className="mt-3 text-sm text-white/70">{cancelMsg}</p>}
               <p className="mt-3 text-sm text-white/55">Scheduling lives in the studio.</p>
               <Link href="/models/live" className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-white/10 py-3 text-sm font-bold text-white">
                 Open the studio

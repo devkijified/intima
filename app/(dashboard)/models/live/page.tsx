@@ -320,7 +320,7 @@ export default function GoLivePage() {
       if (!user) throw new Error('Not logged in')
       const { data: profile } = await supabase
         .from('profiles').select('role, display_name').eq('id', user.id).maybeSingle()
-      if (!['model', 'admin', 'super_admin'].includes(profile?.role ?? '')) throw new Error('Only companions can go live')
+      if (!['model', 'admin', 'super_admin'].includes(profile?.role ?? '')) throw new Error('Only Companions can go live')
 
       // A scheduled session can be picked up with ?session=<id>: flip it
       // live through the go-live route (which sends the live_started

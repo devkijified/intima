@@ -10,11 +10,16 @@ import { REPLAY_BUCKET, SAFETY_BUCKET } from '@/lib/live/egress';
  * all, so this route, gated to admins and reading through the
  * service role, is the only way the rows or their files are
  * ever seen. GET lists the newest 50 with the host's name and
- * the session's title. POST { id, action: 'play' } answers a
+ * the session's title, including each row's hold state
+ * (migration 106). POST { id, action: 'play' } answers a
  * ten minute signed URL for a ready recording: from the
  * live-safety bucket, or from live-replays when the row shares
- * the opt-in replay's file. Nothing here is reachable from any
- * member surface.
+ * the opt-in replay's file. POST { id, action: 'hold' } holds
+ * the recording out of the retention sweep under an open case;
+ * POST { id, action: 'release' } lifts the hold, and the next
+ * sweep then deletes the row if it is past its expiry, which
+ * is the intended end of a resolved case. Nothing here is
+ * reachable from any member surface.
  */
 
 async function requireAdmin() {
@@ -45,10 +50,13 @@ interface SafetyRow {
   shared_with_replay: boolean;
   created_at: string;
   expires_at: string;
+  hold: boolean;
+  hold_reason: string | null;
+  held_at: string | null;
 }
 
 const ROW_COLS =
-  'id, session_id, host_id, storage_path, status, shared_with_replay, created_at, expires_at';
+  'id, session_id, host_id, storage_path, status, shared_with_replay, created_at, expires_at, hold, hold_reason, held_at';
 
 function companionName(
   p: { display_name: string | null; username: string | null } | undefined,
@@ -109,6 +117,9 @@ export async function GET() {
       sharedWithReplay: r.shared_with_replay,
       createdAt: r.created_at,
       expiresAt: r.expires_at,
+      hold: r.hold,
+      holdReason: r.hold_reason,
+      heldAt: r.held_at,
     })),
   });
 }
@@ -121,8 +132,11 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const id = body.id as string | undefined;
   const action = body.action as string | undefined;
-  if (!id || action !== 'play') {
-    return NextResponse.json({ error: 'id and action play required' }, { status: 400 });
+  if (!id || (action !== 'play' && action !== 'hold' && action !== 'release')) {
+    return NextResponse.json(
+      { error: 'id and a valid action required' },
+      { status: 400 }
+    );
   }
 
   const svc = service();
@@ -135,6 +149,26 @@ export async function POST(req: NextRequest) {
   if (!row) {
     return NextResponse.json({ error: 'Recording not found' }, { status: 404 });
   }
+
+  if (action === 'hold' || action === 'release') {
+    const patch =
+      action === 'hold'
+        ? { hold: true, hold_reason: 'admin', held_at: new Date().toISOString() }
+        : { hold: false, hold_reason: null, held_at: null };
+    const { error } = await svc
+      .from('live_safety_recordings')
+      .update(patch)
+      .eq('id', id);
+    if (error) {
+      console.error('[admin/safety-recordings] hold update failed', error);
+      return NextResponse.json(
+        { error: 'Could not update this recording' },
+        { status: 500 }
+      );
+    }
+    return NextResponse.json({ ok: true, hold: action === 'hold' });
+  }
+
   if (row.status !== 'ready' || !row.storage_path) {
     return NextResponse.json(
       { error: 'This recording is not ready to watch.' },

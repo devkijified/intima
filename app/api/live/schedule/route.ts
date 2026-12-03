@@ -175,3 +175,72 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Could not schedule stream' }, { status: 500 });
   }
 }
+
+/**
+ * DELETE /api/live/schedule
+ * A Companion cancels one of her own scheduled lives. Body:
+ * { sessionId } (the same shape the remind route takes). Only
+ * the session's own provider may cancel, and only while the
+ * session is still 'scheduled'.
+ *
+ * The row is NOT deleted: the live_sessions status check
+ * (migration 046) already allows 'cancelled', so the session
+ * flips to status 'cancelled' with ended_reason 'cancelled'
+ * and stays as history. Nothing else is touched: reminder rows
+ * keep pointing at a session that will never go live, and both
+ * the reminder cron and the start fanout only ever look at
+ * 'scheduled' or live sessions, so a cancelled live sends
+ * nothing and starts nothing.
+ */
+export async function DELETE(req: NextRequest) {
+  try {
+    const supabase = createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const sessionId = body.sessionId as string | undefined;
+    if (!sessionId) {
+      return NextResponse.json({ error: 'sessionId required' }, { status: 400 });
+    }
+
+    const service = createServiceClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!
+    );
+    const { data: session } = await service
+      .from('live_sessions')
+      .select('id, provider_id, status')
+      .eq('id', sessionId)
+      .maybeSingle();
+    if (!session) {
+      return NextResponse.json({ error: 'Stream not found' }, { status: 404 });
+    }
+    if (session.provider_id !== user.id) {
+      return NextResponse.json(
+        { error: 'You can only cancel your own scheduled lives.' },
+        { status: 403 }
+      );
+    }
+    if (session.status !== 'scheduled') {
+      return NextResponse.json(
+        { error: 'This live is no longer scheduled, so it cannot be cancelled.' },
+        { status: 409 }
+      );
+    }
+
+    const { error } = await service
+      .from('live_sessions')
+      .update({ status: 'cancelled', ended_reason: 'cancelled' })
+      .eq('id', sessionId)
+      .eq('status', 'scheduled');
+    if (error) throw error;
+
+    return NextResponse.json({ ok: true });
+  } catch (e) {
+    console.error('[live/schedule] cancel', e);
+    return NextResponse.json({ error: 'Could not cancel this live' }, { status: 500 });
+  }
+}

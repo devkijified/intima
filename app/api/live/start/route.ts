@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
     // host, so the team can test the live experience first-hand.
     if (!['model', 'admin', 'super_admin'].includes(profile?.role ?? '')) {
       return NextResponse.json(
-        { error: 'Only companions can go live' },
+        { error: 'Only Companions can go live' },
         { status: 403 }
       );
     }
