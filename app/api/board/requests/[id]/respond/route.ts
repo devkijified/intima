@@ -30,7 +30,27 @@ function service() {
  * Caps keep the negotiation bounded (the research rules): at most
  * two provider responses per request, and an accept is final.
  */
+const LEGACY_FROZEN_MESSAGE =
+  'Connections are paused while we upgrade safety. Meetups with verified members are coming soon.';
+
 export async function POST(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  // Meetups rebuild, Phase 0 freeze: no new responses to board
+  // requests. Every call answers with the paused sentence. The
+  // lazy settle and expiry this handler used to run still run
+  // on the board reads and the sweep, so paid requests keep
+  // their lifecycle.
+  return NextResponse.json({ message: LEGACY_FROZEN_MESSAGE });
+}
+
+/**
+ * The pre-freeze handler, kept unrouted while the freeze is on
+ * so the record of exactly what it did survives to the Phase 5
+ * cleanup. Do not re-export it.
+ */
+async function legacyPost(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {

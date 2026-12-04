@@ -22,7 +22,24 @@ function makeReference(): string {
  * the hosted invoice URL. Dormant (503) until gateway keys are set.
  * Body: { kind: 'coins', package_id } | { kind: 'connection_fee', provider_id }
  */
+const LEGACY_FROZEN_MESSAGE =
+  'Connections are paused while we upgrade safety. Meetups with verified members are coming soon.';
+
 export async function POST(req: NextRequest) {
+  const body = (await req.json().catch(() => null)) as {
+    kind?: string;
+    package_id?: string;
+    provider_id?: string;
+  } | null;
+
+  // Meetups rebuild, Phase 0 freeze: a connection_fee checkout
+  // never starts. The body is read before the configured check
+  // so the paused sentence answers even while crypto is dormant.
+  // The coins branch below is not frozen.
+  if (body?.kind === 'connection_fee') {
+    return NextResponse.json({ message: LEGACY_FROZEN_MESSAGE });
+  }
+
   if (!cryptoConfigured()) {
     return NextResponse.json(
       { error: 'Crypto payments are not switched on yet.' },
@@ -35,11 +52,6 @@ export async function POST(req: NextRequest) {
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
 
-  const body = (await req.json().catch(() => null)) as {
-    kind?: string;
-    package_id?: string;
-    provider_id?: string;
-  } | null;
   if (!body?.kind) {
     return NextResponse.json({ error: 'kind is required' }, { status: 400 });
   }

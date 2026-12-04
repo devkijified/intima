@@ -341,7 +341,7 @@ export async function POST(req: NextRequest) {
       const text =
         typeof body.pinnedText === 'string' ? body.pinnedText.trim().slice(0, 200) : '';
       if (text) {
-        // The pin is public stream text, so the fence scan applies.
+        // The pin is public stream text, so the leak scan applies.
         const scan = scanForLeaksV2(text);
         if (scan.leaks.length > 0) {
           return NextResponse.json(

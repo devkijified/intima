@@ -88,7 +88,7 @@ export function leakWarning(leaks: LeakType[]): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* Fence V2: normalization-resistant scanning for live surfaces.      */
+/* Leak scan V2: normalization-resistant scanning for live surfaces.      */
 /*                                                                    */
 /* V1 above stays exactly as it is for its existing callers. V2 runs  */
 /* the V1 patterns against both the raw text and a normalized copy   */

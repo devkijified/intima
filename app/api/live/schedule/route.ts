@@ -51,7 +51,7 @@ export async function POST(req: NextRequest) {
       typeof title === 'string' && title.trim()
         ? title.trim().slice(0, 80)
         : 'Live';
-    // The title is public stream text, so the fence scan applies
+    // The title is public stream text, so the leak scan applies
     // before anything is created.
     const titleScan = scanForLeaksV2(cleanTitle);
     if (titleScan.leaks.length > 0) {

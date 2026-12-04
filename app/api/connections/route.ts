@@ -96,6 +96,13 @@ export async function GET(req: NextRequest) {
 }
 
 /**
+ * Meetups rebuild, Phase 0: the paused sentence every frozen
+ * legacy route answers with, at HTTP 200, charging nothing.
+ */
+const LEGACY_FROZEN_MESSAGE =
+  'Connections are paused while we upgrade safety. Meetups with verified members are coming soon.';
+
+/**
  * POST /api/connections
  * The authoritative create. The fee comes from platform_settings on
  * the server, eligibility is re-checked here (never trusted from the
@@ -107,6 +114,19 @@ export async function GET(req: NextRequest) {
  * questions: shape-checked and leak-scanned here before storage.
  */
 export async function POST(req: NextRequest) {
+  // Meetups rebuild, Phase 0 freeze: connection creation is
+  // paused. Every POST answers with the paused sentence and
+  // nothing is created or charged. GET above stays a live read.
+  return NextResponse.json({ message: LEGACY_FROZEN_MESSAGE });
+}
+
+/**
+ * The pre-freeze create handler, kept unrouted while the freeze
+ * is on so the record of exactly what it did survives to the
+ * Phase 5 cleanup. Do not re-export it: the freeze above is
+ * the behaviour now.
+ */
+async function legacyPost(req: NextRequest) {
   const supabase = createClient();
   const {
     data: { user },

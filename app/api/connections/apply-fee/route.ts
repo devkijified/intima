@@ -33,16 +33,32 @@ function service() {
  * companion it was paid for to the companion the client picks
  * instead, and opens a normal connection with her.
  *
- * Nothing about the fence moves: no connection, no chat, no
- * contact until this call creates the connection, and the new
- * companion's requirements and screening questions bind exactly
- * as they do in a fresh booking (answers are shape-checked and
- * leak-scanned by the same normalizer the board uses). Her own
- * rate negotiation is untouched: proposed_rate_ngn is recorded on
- * the connection for the chat, exactly as in the direct flow.
+ * Nothing opens until this call creates the connection, and the
+ * new companion's requirements and screening questions bind
+ * exactly as they do in a fresh booking (answers are
+ * shape-checked and leak-scanned by the same normalizer the
+ * board uses). Her own rate negotiation is untouched:
+ * proposed_rate_ngn is recorded on the connection for the chat,
+ * exactly as in the direct flow.
  * Body: { payment_ref, provider_id, proposed_rate_ngn?, service_type?, intakeAnswers? }
+ *
+ * Meetups rebuild, Phase 0: this route is frozen. Every call
+ * answers with the paused sentence and no fee moves. Held fees
+ * stay held; the refund path lives on fee-refund, not here.
  */
+const LEGACY_FROZEN_MESSAGE =
+  'Connections are paused while we upgrade safety. Meetups with verified members are coming soon.';
+
 export async function POST(req: NextRequest) {
+  return NextResponse.json({ message: LEGACY_FROZEN_MESSAGE });
+}
+
+/**
+ * The pre-freeze handler, kept unrouted while the freeze is on
+ * so the record of exactly what it did survives to the Phase 5
+ * cleanup. Do not re-export it.
+ */
+async function legacyPost(req: NextRequest) {
   const supabase = createClient();
   const {
     data: { user },

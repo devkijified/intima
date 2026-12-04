@@ -323,25 +323,11 @@ export default function ModelDetailPage() {
     return () => { live = false }
   }, [])
 
-  // Story CTA deep link: /companion/<id>?connect=1 lands here with
-  // the connect modal already open (or a login first, which returns
-  // to this same URL). Fires once, only when the profile is ready.
-  const connectDeepLinkFired = useRef(false)
-  useEffect(() => {
-    if (connectDeepLinkFired.current) return
-    if (loading || !provider || isOwner) return
-    let wantsConnect = false
-    try {
-      wantsConnect = new URLSearchParams(window.location.search).get('connect') === '1'
-    } catch { /* no query string */ }
-    if (!wantsConnect) return
-    connectDeepLinkFired.current = true
-    if (!loggedIn) {
-      router.push(`/login?next=${encodeURIComponent(`/companion/${params.slug}?connect=1`)}`)
-      return
-    }
-    if (!connected) setShowConnectModal(true)
-  }, [loading, provider, loggedIn, connected, isOwner, params.slug, router])
+  // Story CTA deep link: /companion/<id>?connect=1 used to land
+  // here with the connect modal already open. Meetups rebuild,
+  // Phase 0: the modal is frozen, so the parameter is ignored
+  // and the profile simply opens. The disabled Meetups opening
+  // soon button on the page says why.
 
   useEffect(() => {
     let live = true
@@ -373,10 +359,14 @@ export default function ModelDetailPage() {
         .eq('id', id)
         .maybeSingle()
 
-      // Presence: city + availability + recency.
+      // Presence: city + availability + recency, read through
+      // the public view. Migration 107 dropped the public read
+      // on provider_presence itself, so coordinates are never
+      // reachable from the table; the view is the only door and
+      // this select names no coordinate columns.
       const { data: presence } = await supabase
-        .from('provider_presence')
-        .select('city, is_available, updated_at')
+        .from('map_providers')
+        .select('city, is_available, last_active_at')
         .eq('provider_id', id)
         .maybeSingle()
 
@@ -505,7 +495,7 @@ export default function ModelDetailPage() {
         ratesNegotiable: p.rates_negotiable !== false,
         gallery: p.gallery_urls ?? [],
         videos: p.video_urls ?? [],
-        lastActiveAt: presence?.updated_at ?? null,
+        lastActiveAt: presence?.last_active_at ?? null,
         travelMode: (p as any).travel_mode ?? 'none',
         travelCities: (p as any).travel_cities ?? [],
         reqVerified: (p as any).req_verified_client === true,
@@ -956,7 +946,7 @@ export default function ModelDetailPage() {
           <div id="book-requirements" className="card-luxe mt-4 scroll-mt-24 p-4">
             <p className="flex items-center gap-1.5 text-[13px] font-bold uppercase tracking-[0.1em] text-neutral-400">
               <ShieldCheck className="h-4 w-4 text-primary" /> Who she accepts
-              <HelpTip text="These are requirements this companion set for new clients. Meet every one and the Request connection button opens for you." />
+              <HelpTip text="These are requirements this companion set for new members. Meet every one and you will be ready to request a meetup when meetups open." />
             </p>
             <div className="mt-2.5 space-y-2">
               {provider.reqVerified && (
@@ -1017,24 +1007,15 @@ export default function ModelDetailPage() {
             </button>
           ) : (
             <button
-              onClick={() => {
-                if (!loggedIn) {
-                  router.push(`/login?next=${encodeURIComponent(`/companion/${params.slug}`)}`)
-                  return
-                }
-                setShowConnectModal(true)
-              }}
-              className="btn-luxe h-12 min-w-[218px] flex-1 gap-1.5 whitespace-nowrap px-4 text-[15px]"
+              disabled
+              className="btn-luxe h-12 min-w-[218px] flex-1 gap-1.5 whitespace-nowrap px-4 text-[15px] opacity-60"
             >
-              Request connection
-              {connectionFee !== null && (
-                <span className="shrink-0 text-[13px] font-normal text-white/85">• ₦{connectionFee.toLocaleString()}</span>
-              )}
+              Meetups opening soon
             </button>
           )}
           <HelpTip
             className="shrink-0 self-center"
-            text={`The connection fee opens your private chat with ${provider.displayName}, plus voice and video calls. It is the only charge Intima takes on the booking; the companion keeps all of their own rate. If anything goes wrong, you can open a dispute within 24 hours and the fee can be refunded.`}
+            text="We are rebuilding how people meet so that everyone is verified first. Nothing is charged right now."
           />
           <Tooltip label={offersVoice ? 'Start a voice call' : 'She doesn\u2019t offer voice calls'}>
           <button

@@ -86,7 +86,25 @@ function normalizeIntakeAnswers(
  * the client's sessionStorage stash does not survive the redirect.
  * Returns { authorizationUrl, reference }.
  */
+const LEGACY_FROZEN_MESSAGE =
+  'Connections are paused while we upgrade safety. Meetups with verified members are coming soon.';
+
 export async function POST(req: NextRequest) {
+  // Meetups rebuild, Phase 0 freeze: today this route only ever
+  // creates connection_fee payments (the kind is fixed in the
+  // insert and the metadata below), so the whole POST is the
+  // freeze point. Every call answers with the paused sentence
+  // and no checkout starts. When the Verification fee branch
+  // lands here in Phase 1, it must branch before this return.
+  return NextResponse.json({ message: LEGACY_FROZEN_MESSAGE });
+}
+
+/**
+ * The pre-freeze handler, kept unrouted while the freeze is on
+ * so the record of exactly what it did survives to the Phase 5
+ * cleanup. Do not re-export it.
+ */
+async function legacyPost(req: NextRequest) {
   const svc = service();
   const paystackConfig = await resolvePaystackConfig(svc);
   if (!paystackConfiguredFor(paystackConfig)) {

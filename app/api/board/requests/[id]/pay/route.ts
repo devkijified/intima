@@ -30,7 +30,27 @@ function makeReference(): string {
  * settlement (verify endpoint, webhook, lazy reads) can open the
  * request. Body: { channel? } ("card" | "bank_transfer").
  */
+const LEGACY_FROZEN_MESSAGE =
+  'Connections are paused while we upgrade safety. Meetups with verified members are coming soon.';
+
 export async function POST(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  // Meetups rebuild, Phase 0 freeze: a board request can no
+  // longer be paid for, on either rail. Every call answers with
+  // the paused sentence and nothing is charged. Requests that
+  // were already paid keep settling and expiring through the
+  // reads and the sweep.
+  return NextResponse.json({ message: LEGACY_FROZEN_MESSAGE });
+}
+
+/**
+ * The pre-freeze handler, kept unrouted while the freeze is on
+ * so the record of exactly what it did survives to the Phase 5
+ * cleanup. Do not re-export it.
+ */
+async function legacyPost(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {

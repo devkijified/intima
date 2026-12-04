@@ -9,7 +9,6 @@ import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import {
   Check,
-  Phone,
   Plus,
   X,
   Loader2,
@@ -289,7 +288,7 @@ export default function ProfilePage() {
 
   const addCustomService = () => {
     const text = customServiceInput.trim()
-    // Fence first: a custom service is companion free text shown on
+    // Leak scan first: a custom service is companion free text shown on
     // public surfaces, so contact details never get in.
     if (text) {
       const scan = scanForLeaks(text)
@@ -344,7 +343,7 @@ export default function ProfilePage() {
 
   const saveProvider = async () => {
     if (!userId) return
-    // Fence: display names render on every card, pin, and chat. Scan both.
+    // Leak scan: display names render on every card, pin, and chat. Scan both.
     const nameScan = scanForLeaks(form.displayName)
     if (!nameScan.clean) {
       setError(`Please remove ${leakWarning(nameScan.leaks).toLowerCase()} from your display name before saving.`)
@@ -380,7 +379,6 @@ export default function ProfilePage() {
           spec_tags: cleanSpec(form.spec).tags,
           languages: form.languages,
           rates_negotiable: form.ratesNegotiable,
-          whatsapp_number: form.whatsappNumber.trim() || null,
           gender: form.gender || null,
           bio: form.bio.trim() || null,
           gallery_urls: gallery,
@@ -429,7 +427,7 @@ export default function ProfilePage() {
 
   const saveClient = async () => {
     if (!userId) return
-    // Fence: your name is visible to companions, keep contact details off it.
+    // Leak scan: your name is visible to companions, keep contact details off it.
     const nameScan = scanForLeaks(clientName)
     if (!nameScan.clean) {
       setError(`Please remove ${leakWarning(nameScan.leaks).toLowerCase()} from your display name before saving.`)
@@ -619,26 +617,6 @@ export default function ProfilePage() {
             </div>
           </div>
 
-
-          {/* ---- WhatsApp ---- */}
-          <div className="card-luxe p-6">
-            <h2 className="mb-4 flex items-center gap-2 font-display text-lg font-semibold tracking-tight text-charcoal">
-              <Phone className="h-4 w-4 text-[#128C4B]" /> WhatsApp
-            </h2>
-            <div>
-              <label className={labelCls}>WhatsApp number</label>
-              <input
-                className={inputCls}
-                inputMode="tel"
-                value={form.whatsappNumber}
-                onChange={(e) => setForm({ ...form, whatsappNumber: e.target.value })}
-                placeholder="e.g. 2348012345678"
-              />
-              <p className="mt-1.5 text-xs text-neutral-500">
-                Only clients with an active (paid) connection can see this, and never on a video call connection. Never shown on your public profile or the map.
-              </p>
-            </div>
-          </div>
 
           <StoryManager />
 

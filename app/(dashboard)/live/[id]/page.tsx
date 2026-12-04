@@ -2765,9 +2765,9 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const sendChat = useCallback(async () => {
     const body = draft.trim()
     if (!body) return
-    // Fence, first pass on the client: stream chat is public to every
-    // viewer, so contact details are blocked here (private contact goes
-    // to paid connections only).
+    // Leak scan, first pass on the client: stream chat is public
+    // to every viewer, so contact details are blocked here and
+    // are never shared anywhere in the app.
     const scan = scanForLeaks(body)
     if (!scan.clean) {
       showChatError(`${leakWarning(scan.leaks)} Contact details are not allowed in live chat.`)

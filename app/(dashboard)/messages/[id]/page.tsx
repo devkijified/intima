@@ -12,7 +12,7 @@ import { Tooltip, HelpTip } from '@/components/ui/Tooltip'
 import { IntimaLoader } from '@/components/shared/IntimaLoader'
 import { formatCompactPrice, coinsWithNgn, ngnForCoins } from '@/lib/utils/helpers'
 import { serviceTypeLabel } from '@/lib/connections/serviceType'
-import { ArrowLeft, Send, Sparkles, Phone, Lock, Timer, X, Image as ImageIcon, Smile, Mic, ReplyArrow, Edit, Copy, Trash2 } from '@/lib/icons'
+import { ArrowLeft, Send, Sparkles, Lock, Timer, X, Image as ImageIcon, Smile, Mic, ReplyArrow, Edit, Copy, Trash2 } from '@/lib/icons'
 import Ticks from '@/components/chat/Ticks'
 import VoiceNote from '@/components/chat/VoiceNote'
 import EmojiPicker from '@/components/chat/EmojiPicker'
@@ -69,7 +69,6 @@ interface Counterpart {
   id: string
   display_name: string | null
   avatar_url: string | null
-  whatsapp_number: string | null
   last_seen_at: string | null
   isProvider: boolean
 }
@@ -464,7 +463,7 @@ export default function ThreadPage() {
       }
       const { data: prof } = await supabase
         .from('profiles')
-        .select('display_name, avatar_url, whatsapp_number, role, last_seen_at')
+        .select('display_name, avatar_url, role, last_seen_at')
         .eq('id', otherId)
         .single()
       if (live && prof) {
@@ -472,13 +471,9 @@ export default function ThreadPage() {
           id: otherId,
           display_name: prof.display_name,
           avatar_url: prof.avatar_url,
-          // WhatsApp only revealed on an ACTIVE (paid) connection,
-          // and never on a video call (SVC) connection: the call
-          // is the product there, so the chat stays in the app.
-          whatsapp_number:
-            conn.status === 'active' && (conn as { service_type?: string | null }).service_type !== 'video-call'
-              ? (prof.whatsapp_number ?? null)
-              : null,
+          // Meetups rebuild, Phase 0: no contact details are read
+          // or shown in a thread any more. The other person's
+          // WhatsApp number is never selected here.
           last_seen_at: (prof as { last_seen_at?: string | null }).last_seen_at ?? null,
           isProvider: prof.role === 'model',
         })
@@ -1119,17 +1114,6 @@ export default function ThreadPage() {
             )}
           </p>
         </div>
-        {other?.whatsapp_number && (
-          <a
-            href={`https://wa.me/${other.whatsapp_number.replace(/\D/g, '')}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Chat on WhatsApp"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#25D366]/15"
-          >
-            <Phone className="h-5 w-5 text-[#128C4B]" />
-          </a>
-        )}
       </div>
 
       {/* Fee protection + double-blind reviews */}

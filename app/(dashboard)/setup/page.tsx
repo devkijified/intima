@@ -155,7 +155,7 @@ export default function SetupWizardPage() {
   }
 
   // Custom services: her own words, stored in the same services array
-  // as "custom:<text>". The leak scan runs first (the fence), then the
+  // as "custom:<text>". The leak scan runs first, then the
   // shared house rules in lib/services.
   const presetServiceIds = new Set(presetServices.map((label) => makeCustomServiceId(label)))
   const customEntries = services.filter((e) => isCustomService(e) && !presetServiceIds.has(e))

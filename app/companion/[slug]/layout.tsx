@@ -34,8 +34,11 @@ async function loadCompanion(slug: string): Promise<CompanionSeo | null> {
 
     let city: string | undefined;
     if (data.id) {
+      // City comes through the public view, never the presence
+      // table itself: migration 107 dropped the public read on
+      // provider_presence, so no coordinate is reachable here.
       const { data: presence } = await supabase
-        .from('provider_presence')
+        .from('map_providers')
         .select('city')
         .eq('provider_id', data.id as string)
         .maybeSingle();

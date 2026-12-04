@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, ChevronLeft, ChevronRight, Eye } from '@/lib/icons';
 import { createClient } from '@/lib/supabase/client';
-import { Tooltip } from '@/components/ui/Tooltip';
+import { HelpTip, Tooltip } from '@/components/ui/Tooltip';
 import { PhotoWatermark } from '@/components/media/PhotoWatermark';
 import { formatCompactCount } from '@/lib/utils/helpers';
 
@@ -337,13 +337,19 @@ export function StoryViewer({
               </button>
             )}
             {onRequestConnection && (
-              <button
-                type="button"
-                onClick={() => onRequestConnection(story)}
-                className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[#AC244D] px-4 text-sm font-semibold text-white shadow-lg transition-all active:scale-[0.98]"
-              >
-                Request connection
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[#AC244D] px-4 text-sm font-semibold text-white shadow-lg opacity-60"
+                >
+                  Meetups opening soon
+                </button>
+                <HelpTip
+                  className="self-center"
+                  text="We are rebuilding how people meet so that everyone is verified first. Nothing is charged right now."
+                />
+              </>
             )}
           </div>
         )}

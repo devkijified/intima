@@ -80,7 +80,7 @@ const normText = (s: string) => s.trim().toLowerCase();
  * compared case-insensitively). Returns a user-facing problem
  * string, or null when the text may be added. The contact-leak
  * scan (lib/moderation/contactCheck) runs separately in the
- * editor before this check: the fence comes first.
+ * editor before this check: the leak scan comes first.
  */
 export function customServiceProblem(
   text: string,

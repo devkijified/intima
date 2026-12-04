@@ -430,13 +430,15 @@ export default function BoardPage() {
               <p className="mt-0.5 text-xs text-neutral-500">{refundPct}% of the fee is refunded if your request is not filled in 48 hours.</p>
             </div>
             {formError && <p className="text-sm text-red-500">{formError}</p>}
-            <button
-              onClick={createRequest}
-              disabled={busy === 'create'}
-              className="btn-luxe flex min-h-[48px] w-full items-center justify-center px-6 py-3 text-sm disabled:opacity-60"
-            >
-              {busy === 'create' ? 'Creating…' : 'Create request'}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                disabled
+                className="btn-luxe flex min-h-[48px] flex-1 items-center justify-center px-6 py-3 text-sm disabled:opacity-60"
+              >
+                Meetups opening soon
+              </button>
+              <HelpTip text="We are rebuilding how people meet so that everyone is verified first. Nothing is charged right now." />
+            </div>
           </div>
         </section>
       )}
@@ -537,23 +539,27 @@ export default function BoardPage() {
                                       />
                                     </div>
                                   ))}
-                                  <button
-                                    onClick={() => pick(r, resp, intakeFor.questions.map((q, i) => ({ q, a: (intakeAnswers[i] ?? '').trim() })))}
-                                    disabled={busy === `pick-${resp.id}`}
-                                    className="btn-luxe flex min-h-[44px] w-full items-center justify-center px-5 py-2.5 text-sm disabled:opacity-60"
-                                  >
-                                    Answer and connect
-                                  </button>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      disabled
+                                      className="btn-luxe flex min-h-[44px] flex-1 items-center justify-center px-5 py-2.5 text-sm disabled:opacity-60"
+                                    >
+                                      Meetups opening soon
+                                    </button>
+                                    <HelpTip text="We are rebuilding how people meet so that everyone is verified first. Nothing is charged right now." />
+                                  </div>
                                 </div>
                               ) : (
                                 <div className="mt-3 flex flex-col gap-2">
-                                  <button
-                                    onClick={() => pick(r, resp)}
-                                    disabled={busy === `pick-${resp.id}`}
-                                    className="btn-luxe flex min-h-[44px] items-center justify-center px-5 py-2.5 text-sm disabled:opacity-60"
-                                  >
-                                    {resp.kind === 'accept' ? `Connect at ${formatCompactPrice(agreed)}` : `Accept ${formatCompactPrice(agreed)} and connect`}
-                                  </button>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      disabled
+                                      className="btn-luxe flex min-h-[44px] flex-1 items-center justify-center px-5 py-2.5 text-sm disabled:opacity-60"
+                                    >
+                                      Meetups opening soon
+                                    </button>
+                                    <HelpTip text="We are rebuilding how people meet so that everyone is verified first. Nothing is charged right now." />
+                                  </div>
                                   {resp.kind === 'counter' && !myCounter && (
                                     <div className="flex gap-2">
                                       <input

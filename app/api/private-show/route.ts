@@ -790,7 +790,7 @@ export async function POST(req: NextRequest) {
       canPublishSources: [TrackSource.CAMERA, TrackSource.MICROPHONE],
       canSubscribe: true,
       // Chat rides the server relay (the chat action), never
-      // client-published data: the fence scan stays in charge.
+      // client-published data: the leak scan stays in charge.
       canPublishData: false,
     });
     return NextResponse.json({

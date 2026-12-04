@@ -61,7 +61,7 @@ function cleanInt(raw: unknown, min: number, max: number): number | null {
  * preset needs its quantity (1 to 9999), a coin preset needs its
  * target (1 to 10,000,000), and the reward line is capped at 200
  * characters. Returns the clean preset, or null when the shape is
- * off. The fence scan runs in the route, which can answer with
+ * off. The leak scan runs in the route, which can answer with
  * the live copy; this parser only judges shape.
  */
 export function parseGoalPreset(raw: unknown): GoalPreset | null {

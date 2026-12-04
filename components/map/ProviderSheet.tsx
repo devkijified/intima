@@ -508,14 +508,12 @@ function VideoSlide({ src, active }: { src: string; active: boolean }) {
             {/* Action row: request + calls + favorite (wraps on narrow phones) */}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
-                onClick={() => onRequestConnection(provider)}
-                className="btn-luxe min-h-[48px] min-w-[218px] flex-1 gap-1.5 whitespace-nowrap px-4 text-[15px]"
+                disabled
+                className="btn-luxe min-h-[48px] min-w-[218px] flex-1 gap-1.5 whitespace-nowrap px-4 text-[15px] opacity-60"
               >
-                Request connection
-                {connectionFee !== null && (
-                  <span className="shrink-0 text-[13px] font-normal text-white/85">• ₦{connectionFee.toLocaleString()}</span>
-                )}
+                Meetups opening soon
               </button>
+              <HelpTip text="We are rebuilding how people meet so that everyone is verified first. Nothing is charged right now." />
               <button
                 onClick={() => { if (!offersVoice) { flashCallNote(voiceNote); return } onVoiceCall(provider) }}
                 title={voiceNote}

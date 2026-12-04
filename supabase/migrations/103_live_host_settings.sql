@@ -10,7 +10,7 @@
 -- sessions keep carrying their own replay_mode from migration
 -- 092, this is only her standing choice).
 --
--- Goal presets are validated and fence-scanned by
+-- Goal presets are validated and leak-scanned by
 -- /api/live/host-settings before they land here; the jsonb shape
 -- is an array of { giftId, targetQty, targetCoins, rewardText }
 -- with the same rules the goal route enforces (a gift preset

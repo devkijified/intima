@@ -123,18 +123,11 @@ export function ModelCard({ model, layout = 'grid' }: ModelCardProps) {
     </Tooltip>
   )
   const connectBtn = (
-    <Tooltip label={canCall ? 'Request a connection' : callsDisabledCopy}>
+    <Tooltip label="We are rebuilding how people meet so that everyone is verified first. Nothing is charged right now.">
       <button
-        title={canCall ? 'Request a connection' : callsDisabledCopy}
-        aria-label={canCall ? `Request connection with ${model.display_name}` : callsDisabledCopy}
-        onClick={async (e) => {
-          e.preventDefault()
-          e.stopPropagation()
-          if (model.userId) {
-            if (await requireAuth(router, window.location.pathname)) setShowConnectModal(true)
-          }
-          else flashNote('Preview profile. Connections open at launch.')
-        }}
+        title="Meetups opening soon"
+        aria-label="Meetups opening soon"
+        disabled
         className={actionBtnCls}
       >
         <UserPlus aria-hidden className="w-4 h-4" />

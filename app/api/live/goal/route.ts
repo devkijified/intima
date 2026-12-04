@@ -193,7 +193,7 @@ export async function POST(req: NextRequest) {
     }
 
     // The reward line is user text shown to the whole room, so
-    // it passes the fence like any other live surface.
+    // it passes the leak scan like any other live surface.
     const rewardText =
       typeof body.rewardText === 'string'
         ? body.rewardText.trim().slice(0, 200)

@@ -14,7 +14,7 @@ import { createClient } from '@/lib/supabase/server';
  * client, marked payment_ref 'admin-test' with a zero fee: no
  * payment record is faked, and the row is recognisable in the
  * data forever. Regular users can never reach this route, so
- * the connection fee fence for real clients is untouched.
+ * the connection fee rules for real clients are untouched.
  */
 export async function POST(req: NextRequest) {
   const supabase = createClient();

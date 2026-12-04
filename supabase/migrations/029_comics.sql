@@ -1,5 +1,5 @@
 -- 029: comics. House-published serialized episodes (retention funnel).
--- FENCE-SAFE: episodes are admin-published only (no companion free text),
+-- LEAK-SAFE: episodes are admin-published only (no companion free text),
 -- so there is no contact-leak vector; viewers read free, the magnet feeds
 -- the map and live surfaces where the money is.
 

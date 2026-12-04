@@ -55,7 +55,7 @@ Run this plan at the end of each phase of the LIVE rebuild, and in full before a
 - [ ] `gift_transactions` cannot be read by a stranger who was not part of the gift.
 - [ ] Fan points and VIP tier chips appear after gifting.
 
-### 0.7 Fence v2 and title scanning
+### 0.7 Leak scan v2 and title scanning
 
 - [ ] The contact check test file passes all of its evasion cases (at least 60: lookalikes, spaced and dotted letters, spelled digits, emoji digits, short links, platform names).
 - [ ] A live title, pin, goal line or reward line carrying a phone number or handle cannot be saved.

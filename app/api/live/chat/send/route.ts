@@ -26,7 +26,7 @@ import { publishToRoom, roomNameFor } from '@/lib/live/server';
  * request.
  *
  * Checks, in order: session live, ban, room access, mute or block,
- * chat_mode, fence scan (contact leaks and solicitation), host
+ * chat_mode, leak scan (contact leaks and solicitation), host
  * blocked words, hard rate cap, slow mode. On a pass the message
  * is recorded, broadcast, and returned so the sender's own client
  * can render it at once.
@@ -128,7 +128,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Fence: contact leak and solicitation scan (V2). There is no
+    // Leak scan: contact leak and solicitation scan (V2). There is no
     // live_flags table, so a solicitation hit is simply blocked,
     // with the same sentence the old gate returned.
     const scan = scanForLeaksV2(text);

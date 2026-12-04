@@ -21,7 +21,7 @@ import {
  *       yet. Any signed-in caller reads only their own record;
  *       the room's goal panel uses it for the preset picker.
  * PUT   companions only. Saves any subset of the three areas;
- *       every goal preset's reward line passes the fence scan
+ *       every goal preset's reward line passes the leak scan
  *       like any other live surface, because the room shows it
  *       to everyone when the goal is set from the preset.
  *

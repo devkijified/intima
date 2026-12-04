@@ -220,7 +220,23 @@ export async function GET() {
  * /api/board/requests/[id]/pay; only then does the request open.
  * Body: { city, service_type, proposed_rate_ngn, timing }
  */
+const LEGACY_FROZEN_MESSAGE =
+  'Connections are paused while we upgrade safety. Meetups with verified members are coming soon.';
+
 export async function POST(req: NextRequest) {
+  // Meetups rebuild, Phase 0 freeze: no new board requests.
+  // Every POST answers with the paused sentence. GET above
+  // stays a live read, including its lazy settle and expiry,
+  // and cancel keeps working on the cancel route.
+  return NextResponse.json({ message: LEGACY_FROZEN_MESSAGE });
+}
+
+/**
+ * The pre-freeze create handler, kept unrouted while the freeze
+ * is on so the record of exactly what it did survives to the
+ * Phase 5 cleanup. Do not re-export it.
+ */
+async function legacyPost(req: NextRequest) {
   const supabase = createClient();
   const {
     data: { user },
