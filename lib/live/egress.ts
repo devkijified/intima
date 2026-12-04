@@ -7,7 +7,7 @@ import {
   type EgressInfo,
 } from 'livekit-server-sdk';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { livekitHttpUrl, roomNameFor } from '@/lib/live/server';
+import { livekitHttpUrl, roomNameFor, roomService } from '@/lib/live/server';
 
 /**
  * Replay recording (Phase 5 wave 3): when a live starts with a
@@ -244,8 +244,25 @@ async function startRoomRecording(
     forcePathStyle: true,
   });
   upload.secret = keyMaterial;
+  const roomName = roomNameFor(session);
+  // Egress is requested the moment a live starts, but the host
+  // only joins the room a few seconds later, and LiveKit refuses
+  // an egress for a room that does not exist yet ("requested
+  // room does not exist"). Create the room first: creating an
+  // existing room just returns it, and the egress then waits
+  // for the host's first track before it records.
+  try {
+    await roomService().createRoom({
+      name: roomName,
+      emptyTimeout: 10 * 60,
+      maxParticipants: 100,
+    });
+  } catch {
+    // The egress start below is the step that must succeed;
+    // its own error still surfaces to the caller's log.
+  }
   return egressClient().startRoomCompositeEgress(
-    roomNameFor(session),
+    roomName,
     new EncodedFileOutput({
       fileType: EncodedFileType.MP4,
       filepath,
