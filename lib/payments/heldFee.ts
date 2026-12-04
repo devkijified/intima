@@ -267,6 +267,8 @@ export interface FeeRefundOutcome {
   state: FeeDisposition;
   refundAmountNgn: number;
   pct: number;
+  /** The refund's id at the gateway, when one was in hand. */
+  gatewayRefundId?: number | string;
 }
 
 /**
@@ -276,13 +278,24 @@ export interface FeeRefundOutcome {
  * never refund a fee a connection has consumed. Crypto refunds
  * are manual at the gateway, so they park at refund_pending for
  * an admin to complete, exactly like board crypto refunds.
+ *
+ * opts.pctOverride replaces the standing refund_pct for this one
+ * refund (the owner-ordered legacy drain refunds in full). It
+ * never writes the setting; every other caller keeps the
+ * standing percentage.
  */
 export async function attemptFeeRefund(
   svc: SupabaseClient,
   fee: HeldFee,
-  opts?: { expired?: boolean }
+  opts?: { expired?: boolean; pctOverride?: number }
 ): Promise<FeeRefundOutcome> {
-  const pct = await getRefundPct(svc);
+  const standingPct = await getRefundPct(svc);
+  const pct = opts?.pctOverride ?? standingPct;
+  if (opts?.pctOverride !== undefined) {
+    console.log(
+      `held fee refund pct override for ${fee.reference}: ${opts.pctOverride}% in place of the standing ${standingPct}%`
+    );
+  }
   const refund = refundAmountNgn(fee.amountNgn, pct);
   const table = fee.rail === 'card' ? 'card_payments' : 'crypto_payments';
 
@@ -344,6 +357,7 @@ export async function attemptFeeRefund(
       state: state === 'refunded' ? 'refunded' : 'refund_pending',
       refundAmountNgn: refund,
       pct,
+      gatewayRefundId: live.id,
     };
   }
 
@@ -358,7 +372,7 @@ export async function attemptFeeRefund(
     await setDisposition(state);
     if (state === 'refunded') await tellClient('refunded');
     if (state === 'refund_pending') await tellClient('refund_pending');
-    return { state, refundAmountNgn: refund, pct };
+    return { state, refundAmountNgn: refund, pct, gatewayRefundId: result.id };
   } catch (e) {
     const message = e instanceof Error ? e.message : 'Refund request failed';
     // A refusal saying a refund already covers this charge means
@@ -375,7 +389,7 @@ export async function attemptFeeRefund(
             : 'refund_pending';
         await setDisposition(state);
         if (state === 'refunded') await tellClient('refunded');
-        return { state, refundAmountNgn: refund, pct };
+        return { state, refundAmountNgn: refund, pct, gatewayRefundId: found.id };
       }
     }
     console.error(`held fee refund failed for ${fee.reference}: ${message}`);

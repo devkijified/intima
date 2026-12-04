@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient as createServiceClient } from '@supabase/supabase-js';
+import {
+  createClient as createServiceClient,
+  type SupabaseClient,
+} from '@supabase/supabase-js';
 import {
   SAFETY_BUCKET,
   finalizeSafetyRecording,
@@ -33,6 +36,15 @@ import {
  * 'held' so a run can show what it deliberately left alone.
  * Releasing the hold is what returns a row to the sweep.
  *
+ * Shared rows settle from their replay, never from a LiveKit
+ * poll: a shared row and its live_replays row describe the
+ * same egress and the same file, so once the replay is ready
+ * (or failed) the safety row takes the same state. A finalize
+ * pass runs that check over every unheld shared row still
+ * marked 'recording', expired or not, so a shared row does
+ * not sit in 'recording' for days after its replay settled
+ * (owner decision, 2026-12-04).
+ *
  * Auth: callers send `Authorization: Bearer <CRON_SECRET>`,
  * same as the other cron routes, with the platform_settings
  * reminder_cron_secret token accepted alongside it (the
@@ -40,6 +52,34 @@ import {
  * sends; GET is accepted too so the route can be checked by
  * hand.
  */
+/**
+ * Settle one shared safety row from its replay's state. The
+ * safety table carries no duration or ready stamp of its own,
+ * so the state is all that copies across. A replay that is
+ * still recording, or missing entirely, leaves the row in
+ * 'recording'. Returns the row's state after the attempt.
+ */
+async function finalizeSharedFromReplay(
+  svc: SupabaseClient,
+  row: { id: string; session_id: string }
+): Promise<'recording' | 'ready' | 'failed'> {
+  const { data: replay } = await svc
+    .from('live_replays')
+    .select('status')
+    .eq('session_id', row.session_id)
+    .maybeSingle();
+  const replayStatus = (replay as { status?: string } | null)?.status;
+  if (replayStatus !== 'ready' && replayStatus !== 'failed') {
+    return 'recording';
+  }
+  const { error } = await svc
+    .from('live_safety_recordings')
+    .update({ status: replayStatus })
+    .eq('id', row.id);
+  if (error) throw error;
+  return replayStatus;
+}
+
 async function run() {
   const svc = createServiceClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -55,6 +95,34 @@ async function run() {
     .lt('expires_at', nowIso)
     .eq('hold', true);
   const held = heldCount ?? 0;
+
+  // Finalize pass for shared rows: settle each one from its
+  // replay, whatever its expiry, so the row's state tracks the
+  // recording it shares. Held rows stay out of this pass too.
+  let finalized = 0;
+  const { data: sharedRecording } = await svc
+    .from('live_safety_recordings')
+    .select('id, session_id')
+    .eq('status', 'recording')
+    .eq('shared_with_replay', true)
+    .eq('hold', false)
+    .order('created_at', { ascending: true })
+    .limit(200);
+  for (const shared of (sharedRecording ?? []) as {
+    id: string;
+    session_id: string;
+  }[]) {
+    try {
+      const settled = await finalizeSharedFromReplay(svc, shared);
+      if (settled !== 'recording') finalized++;
+    } catch (e) {
+      console.error(
+        '[cron/safety-retention] shared finalize failed',
+        shared.id,
+        e
+      );
+    }
+  }
 
   const { data } = await svc
     .from('live_safety_recordings')
@@ -84,7 +152,12 @@ async function run() {
         continue;
       }
       try {
-        row = await finalizeSafetyRecording(svc, row);
+        if (row.shared_with_replay) {
+          const settled = await finalizeSharedFromReplay(svc, row);
+          row = { ...row, status: settled };
+        } else {
+          row = await finalizeSafetyRecording(svc, row);
+        }
       } catch (e) {
         console.error('[cron/safety-retention] finalize failed', row.id, e);
         skipped++;
@@ -133,7 +206,7 @@ async function run() {
     deleted++;
   }
 
-  return NextResponse.json({ ok: true, deleted, filesDeleted, skipped, held });
+  return NextResponse.json({ ok: true, deleted, filesDeleted, skipped, held, finalized });
 }
 
 async function authorized(req: NextRequest): Promise<boolean> {

@@ -244,7 +244,7 @@ export async function refundTransaction(
   reference: string,
   amountKobo: number | undefined,
   config: PaystackConfig
-): Promise<{ status: 'success' | 'pending' | 'failed' }> {
+): Promise<{ status: 'success' | 'pending' | 'failed'; id?: number }> {
   const res = await fetch(`${API_BASE}/refund`, {
     method: 'POST',
     headers: authHeaders(config.secretKey),
@@ -257,9 +257,19 @@ export async function refundTransaction(
     throw new Error(data?.message ?? `Paystack refund failed (${res.status})`);
   }
   const s = String(data.data?.status ?? '');
-  if (s === 'success' || s === 'processed') return { status: 'success' };
-  if (s === 'pending' || s === 'processing') return { status: 'pending' };
-  return { status: 'failed' };
+  const out: { status: 'success' | 'pending' | 'failed'; id?: number } = {
+    status:
+      s === 'success' || s === 'processed'
+        ? 'success'
+        : s === 'pending' || s === 'processing'
+          ? 'pending'
+          : 'failed',
+  };
+  // The created refund's own id at the gateway, when the
+  // response carries one: callers record it so a refund can be
+  // traced without another lookup.
+  if (typeof data.data?.id === 'number') out.id = data.data.id;
+  return out;
 }
 
 /** Map a Paystack refund status onto the board's refund states. */
@@ -273,6 +283,7 @@ export function refundStateForGatewayStatus(
 }
 
 interface PaystackRefundRow {
+  id?: number;
   amount?: number;
   status?: string;
 }

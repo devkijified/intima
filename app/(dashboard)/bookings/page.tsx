@@ -4,7 +4,6 @@ import { PullToRefresh } from '@/components/shared/PullToRefresh'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import { RequestConnectionModal } from '@/components/connections/RequestConnectionModal'
 import { formatCompactPrice } from '@/lib/utils/helpers'
 import { serviceTypeLabel } from '@/lib/connections/serviceType'
 import { Calendar, MessageCircle, Phone, Video, ArrowUpRight, Loader2, Wallet } from '@/lib/icons'
@@ -55,7 +54,6 @@ function formatDate(iso: string) {
 
 export default function BookingsPage() {
   const [connections, setConnections] = useState<ConnectionRow[]>([])
-  const [payFor, setPayFor] = useState<ConnectionRow | null>(null)
   const [loading, setLoading] = useState(true)
   const [isModel, setIsModel] = useState(false)
   const supabase = createClient()
@@ -260,28 +258,22 @@ export default function BookingsPage() {
                 </div>
               )}
               {c.status === 'pending_payment' && !isModel && (
-                <div className="mt-4 border-t border-neutral-100 pt-4">
+                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-neutral-100 pt-4">
                   <button
-                    onClick={() => setPayFor(c)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-amber-500 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-amber-600 active:scale-[0.98]"
+                    disabled
+                    className="btn-luxe h-12 gap-1.5 whitespace-nowrap px-4 text-[15px] opacity-60"
                   >
-                    <Wallet aria-hidden className="h-4 w-4" />
-                    Complete payment
+                    Meetups opening soon
                   </button>
+                  <HelpTip
+                    className="shrink-0 self-center"
+                    text="We are rebuilding how people meet so that everyone is verified first. Nothing is charged right now."
+                  />
                 </div>
               )}
             </li>
           ))}
         </ul>
-      )}
-      {payFor && (
-        <RequestConnectionModal
-          providerId={payFor.counterpart.id}
-          providerName={payFor.counterpart.display_name ?? 'Companion'}
-          providerAvatarUrl={payFor.counterpart.avatar_url}
-          onClose={() => setPayFor(null)}
-          onConnected={() => window.location.reload()}
-        />
       )}
     </PullToRefresh>
   )

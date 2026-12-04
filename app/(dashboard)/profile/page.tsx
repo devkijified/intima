@@ -74,7 +74,6 @@ interface ProviderForm {
   spec: SpecValues
   languages: string[]
   ratesNegotiable: boolean
-  whatsappNumber: string
   gender: string
   bio: string
   galleryUrls: string[]
@@ -96,7 +95,6 @@ const EMPTY_FORM: ProviderForm = {
   spec: { complexion: null, bodyType: null, height: null, tags: [] },
   languages: [],
   ratesNegotiable: true,
-    whatsappNumber: '',
   gender: '',
   bio: '',
   galleryUrls: [],
@@ -157,7 +155,7 @@ export default function ProfilePage() {
       const { data: profile } = await supabase
         .from('profiles')
         .select(
-          'role, display_name, avatar_url, username, rate_short_time_ngn, rate_overnight_ngn, rate_weekend_ngn, services, vibes, spec_complexion, spec_body_type, spec_height, spec_tags, languages, rates_negotiable, gallery_urls, whatsapp_number, gender, bio, intake_questions, sub_price_coins'
+          'role, display_name, avatar_url, username, rate_short_time_ngn, rate_overnight_ngn, rate_weekend_ngn, services, vibes, spec_complexion, spec_body_type, spec_height, spec_tags, languages, rates_negotiable, gallery_urls, gender, bio, intake_questions, sub_price_coins'
         )
         .eq('id', user.id)
         .maybeSingle()
@@ -190,7 +188,6 @@ export default function ProfilePage() {
           }),
           languages: (profile as { languages?: string[] } | null)?.languages ?? [],
           ratesNegotiable: profile?.rates_negotiable ?? true,
-    whatsappNumber: profile?.whatsapp_number ?? '',
     gender: profile?.gender ?? '',
     bio: profile?.bio ?? '',
           galleryUrls: profile?.gallery_urls ?? [],
