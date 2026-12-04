@@ -7,6 +7,7 @@ import {
   listRefundsForTransaction,
   refundStateForGatewayStatus,
   resolvePaystackConfig,
+  type PaystackConfig,
 } from '@/lib/payments/paystack';
 import { formatPrice } from '@/lib/utils/helpers';
 
@@ -285,11 +286,16 @@ export interface FeeRefundOutcome {
  * refund (the owner-ordered legacy drain refunds in full). It
  * never writes the setting; every other caller keeps the
  * standing percentage.
+ *
+ * opts.configOverride replaces the resolved Paystack config
+ * for this one refund (the legacy drain probes every configured
+ * key and refunds under the one the charge actually lives
+ * under, which may not be the currently resolved mode's key).
  */
 export async function attemptFeeRefund(
   svc: SupabaseClient,
   fee: HeldFee,
-  opts?: { expired?: boolean; pctOverride?: number }
+  opts?: { expired?: boolean; pctOverride?: number; configOverride?: PaystackConfig }
 ): Promise<FeeRefundOutcome> {
   const standingPct = await getRefundPct(svc);
   const pct = opts?.pctOverride ?? standingPct;
@@ -346,7 +352,7 @@ export async function attemptFeeRefund(
   }
 
   // Card rail: adopt a live gateway refund before creating one.
-  const paystackConfig = await resolvePaystackConfig(svc);
+  const paystackConfig = opts?.configOverride ?? (await resolvePaystackConfig(svc));
   const existing = await listRefundsForTransaction(fee.reference, paystackConfig);
   const live = existing.find(
     (r) => refundStateForGatewayStatus(r.status) !== 'failed'

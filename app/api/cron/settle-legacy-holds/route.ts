@@ -10,9 +10,11 @@ import {
 } from '@/lib/payments/heldFee';
 import {
   listRefundsForTransaction,
+  paystackCandidateConfigs,
   refundStateForGatewayStatus,
   refundTransaction,
-  resolvePaystackConfig,
+  verifyTransactionId,
+  type PaystackConfig,
 } from '@/lib/payments/paystack';
 import { formatPrice } from '@/lib/utils/helpers';
 
@@ -40,6 +42,14 @@ import { formatPrice } from '@/lib/utils/helpers';
  * are summed, any missing difference up to the full amount
  * is refunded once, and the payment row's disposition is
  * brought in line with what the gateway actually holds.
+ *
+ * Both paths first probe every configured Paystack key for
+ * the row's reference: these charges predate the test/live
+ * mode switch, so a transaction can live under a key the
+ * resolved config no longer points at. The first key that
+ * recognises the transaction drives the refund, and its
+ * label is reported as keySource. A reference no configured
+ * key recognises is reported as not found and left untouched.
  *
  * Auth: callers send `Authorization: Bearer <CRON_SECRET>`,
  * same as the other cron routes, with the platform_settings
@@ -103,6 +113,9 @@ interface SettleResult {
   refundAmountNgn: number;
   pct: number;
   gatewayRefundId: number | string | null;
+  /** Label of the configured key that holds the transaction,
+   * or null when no configured key recognises the reference. */
+  keySource: string | null;
   error: string | null;
   note?: string;
 }
@@ -112,6 +125,7 @@ interface BoardCardRow {
   board_request_id: string | null;
   user_id: string;
   amount_ngn: number;
+  fee_disposition: string;
 }
 
 /**
@@ -127,7 +141,9 @@ interface BoardCardRow {
  */
 async function reconcileBoardRow(
   svc: SupabaseClient,
-  row: BoardCardRow
+  row: BoardCardRow,
+  config: PaystackConfig,
+  keySource: string
 ): Promise<SettleResult> {
   const amountNgn = Number(row.amount_ngn ?? 0);
   const targetKobo = Math.round(amountNgn * 100);
@@ -152,7 +168,6 @@ async function reconcileBoardRow(
     if (!board) {
       throw new Error(`Board request ${row.board_request_id} was not found`);
     }
-    const config = await resolvePaystackConfig(svc);
     const refunds = await listRefundsForTransaction(board.payment_ref, config);
     const counted = refunds.filter(
       (r) => refundStateForGatewayStatus(r.status) !== 'failed'
@@ -227,6 +242,7 @@ async function reconcileBoardRow(
     refundAmountNgn: totalKobo / 100,
     pct: 100,
     gatewayRefundId,
+    keySource,
     error,
     note: 'board',
   };
@@ -240,7 +256,7 @@ async function run() {
 
   const { data } = await svc
     .from('card_payments')
-    .select('reference, board_request_id, user_id, amount_ngn')
+    .select('reference, board_request_id, user_id, amount_ngn, fee_disposition')
     .eq('kind', 'connection_fee')
     .eq('status', 'paid')
     .in('fee_disposition', ['open', 'refund_failed'])
@@ -250,6 +266,33 @@ async function run() {
   const results: SettleResult[] = [];
 
   for (const row of (data ?? []) as BoardCardRow[]) {
+    // Probe every configured key for this reference first:
+    // the first key that recognises the transaction is the
+    // one its refund must run under. No key recognising it
+    // means there is nothing to refund against, so the row
+    // is reported as it stands and left untouched (no
+    // ticket: the parent reports this case directly).
+    let winning: { label: string; config: PaystackConfig } | null = null;
+    for (const candidate of paystackCandidateConfigs()) {
+      const txId = await verifyTransactionId(row.reference, candidate.config);
+      if (txId !== null) {
+        winning = candidate;
+        break;
+      }
+    }
+    if (!winning) {
+      results.push({
+        reference: row.reference,
+        payerUserId: row.user_id,
+        state: row.fee_disposition,
+        refundAmountNgn: 0,
+        pct: 100,
+        gatewayRefundId: null,
+        keySource: null,
+        error: 'Transaction not found under any configured Paystack key',
+      });
+      continue;
+    }
     // loadHeldFee re-checks the row (settled, board-free,
     // connection_fee) before any money moves.
     const fee = await loadHeldFee(svc, row.reference);
@@ -257,11 +300,16 @@ async function run() {
       // Board-linked rows are not held fees; reconcile them
       // against the gateway instead of skipping them.
       if (row.board_request_id) {
-        results.push(await reconcileBoardRow(svc, row));
+        results.push(
+          await reconcileBoardRow(svc, row, winning.config, winning.label)
+        );
       }
       continue;
     }
-    const outcome = await attemptFeeRefund(svc, fee, { pctOverride: 100 });
+    const outcome = await attemptFeeRefund(svc, fee, {
+      pctOverride: 100,
+      configOverride: winning.config,
+    });
     if (outcome.state === 'refund_failed') {
       try {
         await openAdminTicket(svc, fee);
@@ -280,6 +328,7 @@ async function run() {
       refundAmountNgn: outcome.refundAmountNgn,
       pct: outcome.pct,
       gatewayRefundId: outcome.gatewayRefundId ?? null,
+      keySource: winning.label,
       error: outcome.error ?? null,
     });
   }

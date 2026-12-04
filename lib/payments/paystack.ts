@@ -69,6 +69,40 @@ export async function resolvePaystackConfig(db: SettingsDb): Promise<PaystackCon
   return paystackConfigForMode(await getPaystackMode(db));
 }
 
+/**
+ * Every distinct configured key, labelled by where it came
+ * from, in probe order: the test key, the pre-switch legacy
+ * key, then the live key. Charges made before the test/live
+ * mode switch can live under a key the resolved config no
+ * longer points at, so a caller hunting an old transaction
+ * probes each candidate until one recognises the reference.
+ * Empty values are skipped, and a later entry whose key
+ * repeats an earlier one is skipped too.
+ */
+export function paystackCandidateConfigs(): { label: string; config: PaystackConfig }[] {
+  const entries: { label: string; config: PaystackConfig }[] = [
+    {
+      label: 'test_key',
+      config: { mode: 'test', secretKey: process.env.PAYSTACK_TEST_SECRET_KEY ?? '' },
+    },
+    {
+      label: 'legacy_key',
+      config: { mode: 'test', secretKey: process.env.PAYSTACK_SECRET_KEY ?? '' },
+    },
+    {
+      label: 'live_key',
+      config: { mode: 'live', secretKey: process.env.PAYSTACK_LIVE_SECRET_KEY ?? '' },
+    },
+  ];
+  const seen = new Set<string>();
+  return entries.filter((entry) => {
+    const key = entry.config.secretKey;
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function paystackConfiguredFor(config: PaystackConfig): boolean {
   return !!config.secretKey;
 }
@@ -153,6 +187,31 @@ export async function verifyTransaction(
     amountNgn: Math.round((data.data.amount as number) / 100),
     metadata: (data.data.metadata ?? {}) as Record<string, unknown>,
   };
+}
+
+/**
+ * The numeric transaction id for a reference under one
+ * config, or null when that key does not know the
+ * transaction (or the lookup fails for any reason). The
+ * non-throwing twin of verifyTransaction, for probing
+ * candidate keys: a miss is an answer, not an error.
+ */
+export async function verifyTransactionId(
+  reference: string,
+  config: PaystackConfig
+): Promise<number | null> {
+  try {
+    const res = await fetch(
+      `${API_BASE}/transaction/verify/${encodeURIComponent(reference)}`,
+      { headers: authHeaders(config.secretKey) }
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return null;
+    const id = (data?.data as { id?: unknown } | undefined)?.id;
+    return typeof id === 'number' ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
