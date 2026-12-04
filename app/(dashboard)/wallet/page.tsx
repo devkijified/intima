@@ -33,6 +33,16 @@ export default function WalletPage() {
         .eq('client_id', user.id)
         .order('created_at', { ascending: false })
         .limit(20)
+      // Phase 1: paid Verification card payments show in the
+      // history as Verification (the government ID check). The
+      // older connection rows below keep their historical label.
+      const { data: vettingPays } = await supabase.from('card_payments')
+        .select('reference, amount_ngn, created_at')
+        .eq('user_id', user.id)
+        .eq('kind', 'verification_fee')
+        .eq('status', 'paid')
+        .order('created_at', { ascending: false })
+        .limit(20)
       // Provider names are fetched separately (the bookings page
       // pattern): there is no connections to profiles foreign key
       // for PostgREST to embed, and the embedded select used to
@@ -59,6 +69,13 @@ export default function WalletPage() {
           sub: 'Unlocked chat, calls, WhatsApp',
           amount: `-₦${c.fee_ngn.toLocaleString()}`,
           date: c.created_at,
+        })),
+        ...((vettingPays ?? []) as any[]).map((p) => ({
+          id: `vet-${p.reference}`,
+          label: 'Verification',
+          sub: 'Government ID check',
+          amount: `-₦${p.amount_ngn.toLocaleString()}`,
+          date: p.created_at,
         })),
       ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
       setTransactions(txs.slice(0, 20))

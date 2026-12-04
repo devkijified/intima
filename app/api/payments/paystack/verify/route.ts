@@ -8,6 +8,7 @@ import {
   markCardPaymentPaid,
 } from '@/lib/payments/paystack';
 import { settleOpenIfPaid, type BoardRequestRow } from '@/lib/board/board';
+import { settleVettingPayment } from '@/lib/vetting';
 
 function service() {
   return createServiceClient(
@@ -56,6 +57,9 @@ export async function GET(req: NextRequest) {
 
   if (row.status === 'paid') {
     await openBoardRequestIfAny(svc, row.board_request_id as string | null);
+    if (row.kind === 'verification_fee') {
+      await settleVettingPayment(svc, reference).catch(() => {});
+    }
     return NextResponse.json({ paid: true, alreadyPaid: true, ...publicRow(row) });
   }
 
@@ -72,6 +76,11 @@ export async function GET(req: NextRequest) {
 
   await markCardPaymentPaid(svc, reference);
   await openBoardRequestIfAny(svc, row.board_request_id as string | null);
+  if (row.kind === 'verification_fee') {
+    // Phase 1: a paid Verification fee settles the member's
+    // vetting row (idempotent; the webhook may also deliver it).
+    await settleVettingPayment(svc, reference).catch(() => {});
+  }
   return NextResponse.json({ paid: true, ...publicRow(row) });
 }
 

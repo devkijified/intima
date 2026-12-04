@@ -22,4 +22,7 @@ export type CoinLedgerKind =
   | 'admin_adjust'
   | 'contest_prize'
   | 'connection_fee'
-  | 'board_fee';
+  | 'board_fee'
+  | 'private_show'
+  | 'private_show_receive'
+  | 'verification_fee';

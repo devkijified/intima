@@ -97,22 +97,27 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Referral reward on a genuinely new first connection. Best effort by
- * design: any failure is logged and swallowed so booking never breaks.
- * The referral_rewards row is inserted BEFORE crediting (its unique
- * index on referee_id is the double-pay guard); if the credit fails,
- * the row stays and an admin can reconcile.
+ * Referral reward. Since Phase 1 of the meetups rebuild, the
+ * trigger is the referred person completing Verification (see
+ * lib/vetting completeVetting); the connection path below no
+ * longer calls this. Best effort by design: any failure is
+ * logged and swallowed so the triggering flow never breaks.
+ * The referral_rewards row is inserted BEFORE crediting (its
+ * unique index on referee_id is the double-pay guard); if the
+ * credit fails, the row stays and an admin can reconcile.
  *
- * Amounts: a client referrer earns 100 coins. A companion referrer
- * was specced for one free boost credit, but boosts have no credit
- * concept (migration 027 only records paid placements), so she gets
- * 500 coins labeled referral instead. Both go through credit_coins
- * (migration 036) when that function exists.
+ * Amounts: a client referrer earns 100 coins. A companion
+ * referrer was specced for one free boost credit, but boosts
+ * have no credit concept (migration 027 only records paid
+ * placements), so she gets 500 coins labeled referral instead.
+ * Both go through credit_coins (migration 036) when that
+ * function exists.
  */
 export async function maybeGrantReferralReward(
   svc: SupabaseClient,
   clientId: string,
-  connectionId: string
+  connectionId: string | null,
+  opts?: { source?: 'connection' | 'verification' }
 ): Promise<void> {
   try {
     const { data: clientProfile } = await svc
@@ -185,7 +190,11 @@ export async function maybeGrantReferralReward(
         p_amount: coins,
         p_kind: 'referral',
         p_ref: `referral-${clientId}`,
-        p_meta: { referee_id: clientId, connection_id: connectionId },
+        p_meta: {
+          referee_id: clientId,
+          connection_id: connectionId,
+          source: opts?.source ?? 'connection',
+        },
       });
       if (creditErr) {
         console.error('referral credit_coins failed', creditErr.message);
@@ -194,7 +203,10 @@ export async function maybeGrantReferralReward(
           userIds: [referrer.id],
           type: 'referral_reward',
           title: 'Referral reward',
-          body: `You earned ${coins} coins because someone you referred made their first connection. The coins are in your wallet.`,
+          body:
+            opts?.source === 'verification'
+              ? `You earned ${coins} coins because someone you referred completed their Verification. The coins are in your wallet.`
+              : `You earned ${coins} coins because someone you referred made their first connection. The coins are in your wallet.`,
           link: '/wallet',
         }).catch(() => {});
       }
@@ -430,8 +442,11 @@ async function settle(
   // finally connected.
   await stampApplied(svc, feeForHold, providerId).catch(() => {});
 
-  // Genuinely new connection: the only path that can pay a referral.
-  await maybeGrantReferralReward(svc, userId, inserted.id);
+  // The referral reward used to fire here, on a genuinely new
+  // first connection. It moved to Verification in Phase 1 of
+  // the meetups rebuild: lib/vetting completeVetting grants it
+  // when the referred person completes their ID check. This
+  // path is frozen anyway (Phase 0), so nothing is lost.
 
   // Tell the companion right away (bell row plus push, best effort).
   await notifyUsers({

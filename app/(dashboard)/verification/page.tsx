@@ -1,11 +1,14 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { reencodeImage } from '@/lib/uploads/reencode'
 import { BadgeCheck, Clock, ShieldCheck, XCircle, Camera, IdCard, PenLine, Zap } from '@/lib/icons'
 import { HelpTip } from '@/components/ui/Tooltip'
+import { VettingFlow } from '@/components/verification/VettingFlow'
+import { VETTING_COPY } from '@/lib/vetting/copy'
 
 type VStatus = 'unverified' | 'pending' | 'verified' | 'rejected'
 
@@ -25,7 +28,7 @@ const ID_TYPES = ['NIN slip', 'International passport', "Driver's licence", "Vot
  * Documents live in the private verification-docs bucket; only admins
  * can open them, through short-lived signed links.
  */
-export default function VerificationPage() {
+function LegacyVerificationSections() {
   const supabase = createClient()
   const [userId, setUserId] = useState<string | null>(null)
   const [role, setRole] = useState<string>('client')
@@ -202,18 +205,18 @@ export default function VerificationPage() {
   const today = new Date().toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' })
 
   return (
-    <div className="mx-auto max-w-xl px-4 pb-24 pt-6 animate-rise-in">
-      <div className="flex items-center gap-3">
+    <div>
+      <div className="mt-10 flex items-center gap-3">
         <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary-muted">
           <ShieldCheck className="h-5 w-5 text-primary" />
         </span>
         <div>
           <div className="flex items-center gap-2">
-          <h1 className="font-display text-3xl font-semibold tracking-tight text-charcoal">Verification</h1>
-          <HelpTip text="We ask for a government ID and a selfie holding it to confirm you are a real adult and the photos are yours. Most checks finish automatically within minutes. If anything is unclear, our review team takes a closer look. Once approved, your profile gets the verified badge and you can receive connections and go live." />
+          <h2 className="font-display text-2xl font-semibold tracking-tight text-charcoal">Companion identity documents</h2>
+          <HelpTip text="These are the document checks from the older Companion sign up: a government ID photo, a selfie holding it, and a sign selfie. They stay here for Companions who started with them." />
           </div>
           <p className="text-sm text-neutral-500">
-            {role === 'model' ? 'Verified companions get the badge and clients trust.' : 'Verified clients unlock companions who only meet verified clients.'}
+            Verified Companions get the badge, and members trust it.
           </p>
         </div>
       </div>
@@ -399,5 +402,73 @@ function UploadCard({
         {preview ? 'Retake photo' : 'Choose photo'}
       </button>
     </div>
+  )
+}
+
+/**
+ * The Verification page (Phase 1 of the meetups rebuild): the
+ * Get verified flow leads for everyone. The older Companion
+ * document sections (Didit, manual uploads, the periodic
+ * recheck) stay below, for Companions only. A `next` query
+ * param returns the member to that page once they are Verified
+ * (the Phase 2 request flow uses it).
+ */
+function VerificationPageInner() {
+  const supabase = createClient()
+  const searchParams = useSearchParams()
+  const next = searchParams.get('next')
+  const [role, setRole] = useState<string | null>(null)
+
+  useEffect(() => {
+    let live = true
+    ;(async () => {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+      if (!user || !live) return
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .maybeSingle()
+      if (live && profile) setRole(profile.role as string)
+    })()
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  return (
+    <div className="mx-auto max-w-xl px-4 pb-24 pt-6 animate-rise-in">
+      <div className="flex items-center gap-3">
+        <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary-muted">
+          <ShieldCheck className="h-5 w-5 text-primary" />
+        </span>
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="font-display text-3xl font-semibold tracking-tight text-charcoal">
+              {VETTING_COPY.cardTitle}
+            </h1>
+            <HelpTip text={VETTING_COPY.explainer} />
+          </div>
+          <p className="text-sm text-neutral-500">
+            One government ID check, valid for 12 months.
+          </p>
+        </div>
+      </div>
+
+      <VettingFlow next={next} />
+
+      {role === 'model' && <LegacyVerificationSections />}
+    </div>
+  )
+}
+
+export default function VerificationPage() {
+  return (
+    <Suspense fallback={null}>
+      <VerificationPageInner />
+    </Suspense>
   )
 }

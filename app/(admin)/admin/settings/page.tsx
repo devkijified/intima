@@ -24,9 +24,17 @@ const SETTING_HELP: Record<string, string> = {
   boost_cost_coins:
     'What a 30 minute boost costs a companion, in coins. The boost screen and the charge both read this. Applies to the next boost bought.',
   referral_reward_companion_coins:
-    'Coins a companion earns when a friend who joined through her link opens their first paid connection. Applies to rewards granted after you save.',
+    'Coins a Companion earns when a friend who joined through her link completes Verification (their government ID check). Applies to rewards granted after you save.',
   referral_reward_client_coins:
-    'Coins a client earns when a friend who joined through their link opens their first paid connection. Applies to rewards granted after you save.',
+    'Coins a member earns when a friend who joined through their link completes Verification (their government ID check). Applies to rewards granted after you save.',
+  vetting_fee_member_ngn:
+    'What a member pays in naira for Verification, their own government ID check (NIN, BVN or driver\'s licence). The coin price is the naira amount divided by 10: ₦5,000 is 500 coins.',
+  vetting_fee_companion_ngn:
+    'What a Companion pays in naira for Verification, their own government ID check. Zero means Companions verify free.',
+  vetting_valid_months:
+    'How many months a passed Verification stays valid before the member renews.',
+  vetting_refund_window_days:
+    'Days after payment in which a Verification with no result (failed or stuck) can be refunded in full through the original rail. A completed check never refunds.',
   watermark_text:
     'The line printed across companion photos and videos, with her username joined to it. Leave it empty to print the live domain automatically. It applies to new views as pages load.',
   refund_pct:

@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { StoryManager } from '@/components/stories/StoryManager'
 import { TouringPanel } from '@/components/profile/TouringPanel'
 import { BoostPanel } from '@/components/profile/BoostPanel';
@@ -14,6 +15,7 @@ import {
   Loader2,
   MapPin,
   ShieldCheck,
+  BadgeCheck,
   Camera,
   Tag,
   Sparkles,
@@ -139,7 +141,29 @@ export default function ProfilePage() {
   const [clientName, setClientName] = useState('')
   const [clientAvatar, setClientAvatar] = useState('')
   const [username, setUsername] = useState<string | null>(null)
+  // Phase 1 Verification state for the card under the header:
+  // the badge and validity date when verified, the Get verified
+  // card when not. Read from the vetting status route.
+  const [vetting, setVetting] = useState<{ state: string; validUntil: string | null } | null>(null)
   const supabase = createClient()
+
+  useEffect(() => {
+    let live = true
+    fetch('/api/vetting/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (live && data) {
+          setVetting({
+            state: data.state as string,
+            validUntil: (data.validUntil as string | null) ?? null,
+          })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [])
 
   useEffect(() => {
     async function load() {
@@ -481,6 +505,47 @@ export default function ProfilePage() {
 
       {error && (
         <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>
+      )}
+
+      {/* Verification (Phase 1): the badge and validity date when
+          verified, a standalone Get verified card when not. */}
+      {vetting && vetting.state === 'already_verified' ? (
+        <div className="card-luxe flex items-start gap-3 p-6">
+          <BadgeCheck className="mt-0.5 h-6 w-6 shrink-0 text-[#AC244D]" />
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-lg font-semibold tracking-tight text-charcoal">Verified</h2>
+              <HelpTip text="Your government ID check passed. While your Verification is valid, meetup requests are free, and declining one never affects your Verification." />
+            </div>
+            <p className="mt-1 text-sm text-neutral-500">
+              Verified until{' '}
+              {vetting.validUntil
+                ? new Date(vetting.validUntil).toLocaleDateString('en-NG', {
+                    day: 'numeric',
+                    month: 'long',
+                    year: 'numeric',
+                  })
+                : ''}
+              . Your badge shows on your profile.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="card-luxe p-6">
+          <div className="flex items-center gap-2">
+            <h2 className="font-display text-lg font-semibold tracking-tight text-charcoal">Get verified</h2>
+            <HelpTip text="This pays for your own government ID check. You pick your NIN, BVN or driver's licence. It is not a fee for any person or any meeting. While it is valid, requests are free." />
+          </div>
+          <p className="mt-1 text-sm text-neutral-500">
+            One government ID check, valid for 12 months. Meetups are only between verified members.
+          </p>
+          <Link
+            href="/verification"
+            className="btn-luxe mt-4 inline-flex min-h-[44px] items-center justify-center px-6 py-2.5 text-sm"
+          >
+            Get verified
+          </Link>
+        </div>
       )}
 
       {role === 'model' ? (

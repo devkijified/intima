@@ -14,6 +14,7 @@ import {
 } from '@/lib/connections/eligibility';
 import { isServiceType } from '@/lib/connections/serviceType';
 import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck';
+import { startVetting } from '@/lib/vetting';
 
 function service() {
   return createServiceClient(
@@ -90,13 +91,113 @@ const LEGACY_FROZEN_MESSAGE =
   'Connections are paused while we upgrade safety. Meetups with verified members are coming soon.';
 
 export async function POST(req: NextRequest) {
+  // Meetups rebuild, Phase 1: Verification payments branch
+  // BEFORE the Phase 0 freeze return below. A call whose kind
+  // is verification_fee starts a checkout for the member's own
+  // government ID check; every other call is a legacy
+  // connection-fee attempt and stays frozen.
+  const body = (await req.json().catch(() => null)) as { kind?: string } | null;
+  if (body?.kind === 'verification_fee') {
+    return verificationPost(req);
+  }
   // Meetups rebuild, Phase 0 freeze: today this route only ever
   // creates connection_fee payments (the kind is fixed in the
   // insert and the metadata below), so the whole POST is the
   // freeze point. Every call answers with the paused sentence
-  // and no checkout starts. When the Verification fee branch
-  // lands here in Phase 1, it must branch before this return.
+  // and no checkout starts.
   return NextResponse.json({ message: LEGACY_FROZEN_MESSAGE });
+}
+
+/**
+ * Phase 1: start a Paystack checkout for the Verification fee.
+ * The amount is the member's own vetting fee from platform
+ * settings, never a client-supplied amount. The card_payments
+ * row carries kind verification_fee and the member_vetting
+ * row's payment_ref carries the reference, so the verify route
+ * and the webhook settle it through settleVettingPayment.
+ * Metadata purpose reads "Intima verification".
+ */
+async function verificationPost(req: NextRequest) {
+  const svc = service();
+  const paystackConfig = await resolvePaystackConfig(svc);
+  if (!paystackConfiguredFor(paystackConfig)) {
+    return NextResponse.json(
+      { error: 'Card payments are not switched on yet.' },
+      { status: 503 }
+    );
+  }
+  const supabase = createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+
+  let row;
+  try {
+    const started = await startVetting(svc, user.id);
+    row = started.row;
+  } catch {
+    return NextResponse.json(
+      { error: 'We could not start Verification just now. Please try again.' },
+      { status: 500 }
+    );
+  }
+  if (row.status === 'verified') {
+    return NextResponse.json({ error: 'You are already verified.' }, { status: 409 });
+  }
+  if (row.fee_ngn <= 0) {
+    return NextResponse.json(
+      { error: 'Verification is free for your account. No card payment is needed.' },
+      { status: 400 }
+    );
+  }
+
+  const reference = makeReference();
+  const origin = process.env.NEXT_PUBLIC_SITE_URL ?? new URL(req.url).origin;
+  const { error: insErr } = await svc.from('card_payments').insert({
+    user_id: user.id,
+    kind: 'verification_fee',
+    reference,
+    amount_ngn: row.fee_ngn,
+    status: 'pending',
+  });
+  if (insErr) {
+    return NextResponse.json({ error: 'Could not start checkout' }, { status: 500 });
+  }
+  const { error: linkErr } = await svc
+    .from('member_vetting')
+    .update({ payment_ref: reference, rail: 'card', updated_at: new Date().toISOString() })
+    .eq('id', row.id);
+  if (linkErr) {
+    return NextResponse.json({ error: 'Could not start checkout' }, { status: 500 });
+  }
+
+  try {
+    const { authorizationUrl } = await initializeTransaction(
+      {
+        email: user.email ?? `${user.id}@intima.user`,
+        amountNgn: row.fee_ngn,
+        reference,
+        callbackUrl: `${origin}/payments/callback?ref=${reference}`,
+        metadata: {
+          kind: 'verification_fee',
+          user_id: user.id,
+          vetting_id: row.id,
+          custom_fields: [
+            { display_name: 'Purpose', variable_name: 'purpose', value: 'Intima verification' },
+          ],
+        },
+      },
+      paystackConfig
+    );
+    return NextResponse.json({ authorizationUrl, reference });
+  } catch {
+    await svc.from('card_payments').update({ status: 'failed' }).eq('reference', reference);
+    return NextResponse.json(
+      { error: 'We could not start that payment. Please try again.' },
+      { status: 502 }
+    );
+  }
 }
 
 /**

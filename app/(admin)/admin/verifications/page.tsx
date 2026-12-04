@@ -25,6 +25,26 @@ interface VerificationRow {
   profiles: { display_name: string | null; full_name: string | null } | null
 }
 
+/** Phase 1 member vetting row (member_vetting). Never carries a
+ * full ID number or a photo: only type, last 4 and results. */
+interface VettingRow {
+  id: string
+  user_id: string
+  kind: string
+  status: string
+  fee_ngn: number
+  rail: string | null
+  id_type: string | null
+  id_last4: string | null
+  match_result: Record<string, unknown>
+  failure_reason: string | null
+  valid_from: string | null
+  valid_until: string | null
+  retry_until: string | null
+  refund_state: string
+  created_at: string
+}
+
 export default function AdminVerificationsPage() {
   const [authorized, setAuthorized] = useState<boolean | null>(null)
   const [diditMode, setDiditMode] = useState<'sandbox' | 'live' | null>(null)
@@ -33,6 +53,11 @@ export default function AdminVerificationsPage() {
   const [rejectNotes, setRejectNotes] = useState<Record<string, string>>({})
   const [acting, setActing] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
+  const [vettingRows, setVettingRows] = useState<VettingRow[]>([])
+  const [vettingNames, setVettingNames] = useState<Record<string, string>>({})
+  const [vettingActing, setVettingActing] = useState<string | null>(null)
+  const [vettingReason, setVettingReason] = useState<Record<string, string>>({})
+  const [vettingScope, setVettingScope] = useState<Record<string, 'meetups' | 'platform'>>({})
   const supabase = createClient()
 
   async function load() {
@@ -77,12 +102,69 @@ export default function AdminVerificationsPage() {
     }
   }
 
+  async function loadVetting() {
+    const { data } = await supabase
+      .from('member_vetting')
+      .select(
+        'id, user_id, kind, status, fee_ngn, rail, id_type, id_last4, match_result, failure_reason, valid_from, valid_until, retry_until, refund_state, created_at'
+      )
+      .order('created_at', { ascending: false })
+      .limit(100)
+    if (data) {
+      const list = data as unknown as VettingRow[]
+      const userIds = Array.from(new Set(list.map((r) => r.user_id).filter(Boolean)))
+      if (userIds.length > 0) {
+        const { data: profs } = await supabase
+          .from('profiles')
+          .select('id, display_name, full_name')
+          .in('id', userIds)
+        const nameBy: Record<string, string> = {}
+        for (const p of (profs ?? []) as { id: string; display_name: string | null; full_name: string | null }[]) {
+          nameBy[p.id] = p.display_name || p.full_name || 'Unnamed member'
+        }
+        setVettingNames(nameBy)
+      }
+      setVettingRows(list)
+    }
+  }
+
+  async function vettingAction(row: VettingRow, action: string) {
+    const reason = (vettingReason[row.id] ?? '').trim()
+    if (action === 'ban_id' && !reason) {
+      setNotice('A reason is required to ban an ID.')
+      return
+    }
+    setVettingActing(row.id)
+    setNotice('')
+    try {
+      const res = await fetch('/api/admin/vetting', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          vettingId: row.id,
+          action,
+          reason: reason || undefined,
+          scope: action === 'ban_id' ? vettingScope[row.id] ?? 'meetups' : undefined,
+        }),
+      })
+      const data = (await res.json().catch(() => null)) as { error?: string } | null
+      if (!res.ok) throw new Error(data?.error ?? 'Action failed')
+      await loadVetting()
+      setNotice(`Member verification updated (${action.replace(/_/g, ' ')}).`)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Action failed')
+    } finally {
+      setVettingActing(null)
+    }
+  }
+
   useEffect(() => {
     async function init() {
       const ok = await isAdmin()
       setAuthorized(ok)
       if (ok) {
         await load()
+        await loadVetting()
         try {
           const res = await fetch('/api/admin/didit-mode')
           const data = (await res.json().catch(() => null)) as { mode?: string } | null
@@ -330,6 +412,140 @@ export default function AdminVerificationsPage() {
             </CardContent>
           </Card>
         ))}
+      </div>
+
+      <h2 className="font-display text-xl font-semibold tracking-tight text-gray-900 mt-12 mb-2">
+        Member Verification
+      </h2>
+      <p className="text-gray-600 mb-6">
+        The government ID check from the Get verified flow. Rows show the ID type and last 4
+        digits only; a full number or a photo is never stored here.
+      </p>
+
+      <div className="space-y-4">
+        {vettingRows.length === 0 && (
+          <Card>
+            <CardContent className="p-8 text-center text-gray-500">
+              No member verifications yet.
+            </CardContent>
+          </Card>
+        )}
+        {vettingRows.map((row) => {
+          const match = row.match_result ?? {}
+          const matchMark = (key: string) =>
+            match[key] === true ? 'Yes' : match[key] === false ? 'No' : 'Not checked'
+          return (
+            <Card key={row.id}>
+              <CardHeader>
+                <CardTitle className="text-base">
+                  {vettingNames[row.user_id] ?? 'Unnamed member'}
+                  <span className="ml-2 inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-semibold text-gray-700 capitalize">
+                    {row.status.replace(/_/g, ' ')}
+                  </span>
+                  <span className="ml-2 text-xs font-normal text-gray-500">
+                    started {new Date(row.created_at).toLocaleString()}
+                  </span>
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm text-gray-700 mb-4 sm:grid-cols-3">
+                  <p>
+                    ID: {row.id_type ? row.id_type.toUpperCase() : 'Not chosen yet'}
+                    {row.id_last4 ? ` ending ${row.id_last4}` : ''}
+                  </p>
+                  <p>
+                    Fee: ₦{row.fee_ngn.toLocaleString()}
+                    {row.rail ? ` by ${row.rail}` : ''}
+                  </p>
+                  <p>Kind: {row.kind}</p>
+                  <p>Name match: {matchMark('name_match')}</p>
+                  <p>Date of birth match: {matchMark('dob_match')}</p>
+                  <p>Selfie match: {matchMark('selfie_match')}</p>
+                  {row.valid_until && (
+                    <p>Valid until: {new Date(row.valid_until).toLocaleDateString()}</p>
+                  )}
+                  {row.retry_until && row.status !== 'verified' && (
+                    <p>Free retry until: {new Date(row.retry_until).toLocaleDateString()}</p>
+                  )}
+                  <p>Refund: {row.refund_state}</p>
+                  {row.failure_reason && <p>Reason: {row.failure_reason}</p>}
+                </div>
+
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-3">
+                    <input
+                      value={vettingReason[row.id] ?? ''}
+                      onChange={(e) =>
+                        setVettingReason((n) => ({ ...n, [row.id]: e.target.value }))
+                      }
+                      placeholder="Reason (required to ban an ID)"
+                      className="min-h-[44px] flex-1 min-w-[220px] border border-gray-300 rounded-xl px-3 py-2 text-base md:text-sm"
+                    />
+                    <select
+                      value={vettingScope[row.id] ?? 'meetups'}
+                      onChange={(e) =>
+                        setVettingScope((n) => ({
+                          ...n,
+                          [row.id]: e.target.value as 'meetups' | 'platform',
+                        }))
+                      }
+                      className="min-h-[44px] border border-gray-300 rounded-xl px-3 py-2 text-base md:text-sm"
+                      aria-label="Ban scope"
+                    >
+                      <option value="meetups">Ban from meetups</option>
+                      <option value="platform">Ban from the platform</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    <Button
+                      onClick={() => vettingAction(row, 'approve')}
+                      disabled={vettingActing === row.id}
+                      className="bg-green-600 hover:bg-green-700"
+                    >
+                      {vettingActing === row.id ? (
+                        <Loader2 aria-hidden className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 aria-hidden className="w-4 h-4 mr-2" />
+                      )}
+                      Approve
+                    </Button>
+                    <Button
+                      onClick={() => vettingAction(row, 'reject')}
+                      disabled={vettingActing === row.id}
+                      variant="outline"
+                      className="border-red-300 text-red-600 hover:bg-red-50"
+                    >
+                      <XCircle aria-hidden className="w-4 h-4 mr-2" />
+                      Reject
+                    </Button>
+                    <Button
+                      onClick={() => vettingAction(row, 'allow_retry')}
+                      disabled={vettingActing === row.id}
+                      variant="outline"
+                    >
+                      Allow retry
+                    </Button>
+                    <Button
+                      onClick={() => vettingAction(row, 'revoke')}
+                      disabled={vettingActing === row.id}
+                      variant="outline"
+                    >
+                      Revoke
+                    </Button>
+                    <Button
+                      onClick={() => vettingAction(row, 'ban_id')}
+                      disabled={vettingActing === row.id}
+                      variant="outline"
+                      className="border-red-300 text-red-600 hover:bg-red-50"
+                    >
+                      Ban this ID
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )
+        })}
       </div>
     </div>
   )

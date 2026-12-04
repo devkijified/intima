@@ -77,6 +77,26 @@ export async function getConnectionFeeNgn(): Promise<number> {
     : DEFAULT_CONNECTION_FEE_NGN
 }
 
+/**
+ * The Verification fee in naira for a role, read from platform
+ * settings: members read vetting_fee_member_ngn, Companions
+ * read vetting_fee_companion_ngn (zero means Companions verify
+ * free). Server code that already holds a service client reads
+ * the same keys through lib/vetting instead; this helper is
+ * for client and display surfaces.
+ */
+export async function getVettingFeeNgn(role: string | null | undefined): Promise<number> {
+  if (role === 'model') {
+    const raw = await getSetting<number | null>('vetting_fee_companion_ngn', 0);
+    return typeof raw === 'number' && raw >= 0 ? raw : 0;
+  }
+  const raw = await getSetting<number | null>(
+    'vetting_fee_member_ngn',
+    DEFAULT_CONNECTION_FEE_NGN
+  );
+  return typeof raw === 'number' && raw >= 0 ? raw : DEFAULT_CONNECTION_FEE_NGN;
+}
+
 /** Clear the in-memory cache (useful after an admin saves a setting). */
 export function clearSettingsCache(): void {
   cache.clear()

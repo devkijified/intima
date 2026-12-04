@@ -9,6 +9,7 @@ import {
 import { dvaCreditMath, settleDvaTopup } from '@/lib/payments/dva';
 import { settleConnectionFeePayment } from '@/lib/payments/settleConnection';
 import { settleOpenIfPaid, type BoardRequestRow } from '@/lib/board/board';
+import { settleVettingPayment } from '@/lib/vetting';
 
 function service() {
   return createServiceClient(
@@ -159,6 +160,15 @@ export async function POST(req: NextRequest) {
     await openBoardRequestIfAny(svc, reference);
     await settleConnectionFeePayment(svc, 'card', reference);
     return NextResponse.json({ ok: true, settled: 'connection_fee' });
+  }
+
+  // Phase 1: Verification fees flip the payment row and settle
+  // the member's vetting row through the shared idempotent
+  // settler, so a webhook delivered twice settles exactly once.
+  if (meta.kind === 'verification_fee') {
+    await markCardPaymentPaid(svc, reference);
+    await settleVettingPayment(svc, reference).catch(() => {});
+    return NextResponse.json({ ok: true, settled: 'verification_fee' });
   }
 
   return NextResponse.json({ ok: true, ignored: true });
