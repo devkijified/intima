@@ -33,10 +33,10 @@ import {
   lookupBvn,
   lookupDriverLicence,
   matchSelfieToPhoto,
-  dojahVettingConfigured,
-  type DojahLookupResult,
+  premblyVettingConfigured,
+  type PremblyLookupResult,
   type VettingIdType,
-} from './dojah';
+} from './prembly';
 import { VETTING_COPY } from './copy';
 
 export type { VettingIdType };
@@ -393,7 +393,7 @@ export async function runLookup(
 
   // Fail closed: without the hash secret, or without provider
   // keys, nothing auto-verifies. The row parks in manual review.
-  if (!idHash || !dojahVettingConfigured()) {
+  if (!idHash || !premblyVettingConfigured()) {
     await updateRow(svc, vettingId, {
       status: 'verifying',
       id_type: input.idType,
@@ -441,7 +441,7 @@ export async function runLookup(
   };
 
   // (a) The lookup must return a record.
-  let record: DojahLookupResult;
+  let record: PremblyLookupResult;
   try {
     record =
       input.idType === 'nin'
@@ -485,7 +485,10 @@ export async function runLookup(
   // provider's pass threshold.
   let selfie: { match: boolean; confidence: number | null; threshold: number };
   try {
-    selfie = await matchSelfieToPhoto(input.selfieBase64, record.photo);
+    selfie = await matchSelfieToPhoto(input.selfieBase64, record.photo, {
+      idType: input.idType,
+      number: normalizedNumber,
+    });
   } catch {
     return failRetryable('provider_error', VETTING_COPY.providerError, matchResult);
   }
@@ -600,10 +603,10 @@ export async function completeVetting(
       status: 'approved',
       reviewed_at: now.toISOString(),
       automation_status: 'approved',
-      provider: 'dojah',
+      provider: 'prembly',
       provider_result: input.matchResult,
       provider_confidence: input.selfieScore,
-      decision_source: 'dojah',
+      decision_source: 'prembly',
       automated_at: now.toISOString(),
     })
     .eq('id', verificationId);
