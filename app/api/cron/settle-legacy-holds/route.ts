@@ -8,6 +8,12 @@ import {
   loadHeldFee,
   type HeldFee,
 } from '@/lib/payments/heldFee';
+import {
+  listRefundsForTransaction,
+  refundStateForGatewayStatus,
+  refundTransaction,
+  resolvePaystackConfig,
+} from '@/lib/payments/paystack';
 import { formatPrice } from '@/lib/utils/helpers';
 
 /**
@@ -27,6 +33,14 @@ import { formatPrice } from '@/lib/utils/helpers';
  * vanishing into a log. This route is a one-off drain tool
  * and is removed with the Phase 5 legacy cleanup.
  *
+ * Board-linked rows sit in the same selection but are not
+ * held fees (loadHeldFee excludes them on purpose: the board
+ * runs its own lifecycle). Those are reconciled against the
+ * gateway instead: the refunds already on the transaction
+ * are summed, any missing difference up to the full amount
+ * is refunded once, and the payment row's disposition is
+ * brought in line with what the gateway actually holds.
+ *
  * Auth: callers send `Authorization: Bearer <CRON_SECRET>`,
  * same as the other cron routes, with the platform_settings
  * reminder_cron_secret token accepted alongside it. POST
@@ -40,14 +54,14 @@ import { formatPrice } from '@/lib/utils/helpers';
  * the payment reference in an opening note written as an
  * admin-role system message.
  */
-async function openAdminTicket(
+async function openRefundFailureTicket(
   svc: SupabaseClient,
-  fee: HeldFee
+  args: { userId: string; reference: string; amountNgn: number }
 ): Promise<void> {
   const { data: payer } = await svc
     .from('profiles')
     .select('display_name')
-    .eq('id', fee.userId)
+    .eq('id', args.userId)
     .maybeSingle();
   const name =
     (payer as { display_name?: string | null } | null)?.display_name ??
@@ -55,7 +69,7 @@ async function openAdminTicket(
   const { data: ticket } = await svc
     .from('support_tickets')
     .insert({
-      user_id: fee.userId,
+      user_id: args.userId,
       subject: `Refund failed again for ${name}: held connection fee`,
       category: 'payments',
       status: 'open',
@@ -67,8 +81,155 @@ async function openAdminTicket(
     ticket_id: (ticket as { id: string }).id,
     sender_id: null,
     sender_role: 'admin',
-    body: `Automatic note from the legacy fee drain: the full refund of ${formatPrice(fee.amountNgn)} for ${name} (payment reference ${fee.reference}) failed at Paystack again. The payment row is marked refund_failed. Please complete the refund by hand and update this ticket.`,
+    body: `Automatic note from the legacy fee drain: the full refund of ${formatPrice(args.amountNgn)} for ${name} (payment reference ${args.reference}) failed at Paystack again. The payment row is marked refund_failed. Please complete the refund by hand and update this ticket.`,
   });
+}
+
+async function openAdminTicket(
+  svc: SupabaseClient,
+  fee: HeldFee
+): Promise<void> {
+  await openRefundFailureTicket(svc, {
+    userId: fee.userId,
+    reference: fee.reference,
+    amountNgn: fee.amountNgn,
+  });
+}
+
+interface SettleResult {
+  reference: string;
+  payerUserId: string;
+  state: string;
+  refundAmountNgn: number;
+  pct: number;
+  gatewayRefundId: number | string | null;
+  error: string | null;
+  note?: string;
+}
+
+interface BoardCardRow {
+  reference: string;
+  board_request_id: string | null;
+  user_id: string;
+  amount_ngn: number;
+}
+
+/**
+ * Reconcile one board-linked card payment against Paystack.
+ * The board sweep already tracks the refund on the request
+ * row; this pass makes the card_payments row agree with the
+ * gateway: sum the refunds that count (anything not failed),
+ * refund the missing difference up to the full amount once
+ * on the card rail, then set the disposition from the total
+ * and whether any of it is still in flight. A row that
+ * cannot be brought to refunded or refund_pending opens the
+ * same support ticket a repeat held fee failure opens.
+ */
+async function reconcileBoardRow(
+  svc: SupabaseClient,
+  row: BoardCardRow
+): Promise<SettleResult> {
+  const amountNgn = Number(row.amount_ngn ?? 0);
+  const targetKobo = Math.round(amountNgn * 100);
+  let state = 'open';
+  let totalKobo = 0;
+  let gatewayRefundId: number | string | null = null;
+  let largestExistingId: number | null = null;
+  let error: string | null = null;
+  try {
+    const { data: boardData } = await svc
+      .from('board_requests')
+      .select('id, payment_ref, payment_rail, refund_state, client_id')
+      .eq('id', row.board_request_id)
+      .maybeSingle();
+    const board = boardData as {
+      id: string;
+      payment_ref: string;
+      payment_rail: string | null;
+      refund_state: string | null;
+      client_id: string;
+    } | null;
+    if (!board) {
+      throw new Error(`Board request ${row.board_request_id} was not found`);
+    }
+    const config = await resolvePaystackConfig(svc);
+    const refunds = await listRefundsForTransaction(board.payment_ref, config);
+    const counted = refunds.filter(
+      (r) => refundStateForGatewayStatus(r.status) !== 'failed'
+    );
+    totalKobo = counted.reduce((sum, r) => sum + Number(r.amount ?? 0), 0);
+    let anyPending = counted.some(
+      (r) => refundStateForGatewayStatus(r.status) === 'pending'
+    );
+    for (const r of counted) {
+      if (
+        typeof r.id === 'number' &&
+        (largestExistingId === null || r.id > largestExistingId)
+      ) {
+        largestExistingId = r.id;
+      }
+    }
+    gatewayRefundId = largestExistingId;
+    const delta = targetKobo - totalKobo;
+    if (delta > 0) {
+      if (board.payment_rail === 'card') {
+        const created = await refundTransaction(board.payment_ref, delta, config);
+        if (typeof created.id === 'number') gatewayRefundId = created.id;
+        const createdState = refundStateForGatewayStatus(created.status);
+        if (createdState !== 'failed') {
+          totalKobo += delta;
+          if (createdState === 'pending') anyPending = true;
+        } else {
+          error = `Paystack marked the refund of the remaining ${formatPrice(delta / 100)} as failed`;
+        }
+      } else {
+        error = `Board payment arrived by ${board.payment_rail ?? 'an unknown rail'}, so the missing ${formatPrice(delta / 100)} cannot be refunded automatically`;
+      }
+    }
+    if (targetKobo > 0 && totalKobo >= targetKobo) {
+      state = anyPending ? 'refund_pending' : 'refunded';
+    } else if (!error) {
+      error = `Gateway refunds total ${formatPrice(totalKobo / 100)} of the ${formatPrice(amountNgn)} paid`;
+    }
+    if (state !== 'open') {
+      await svc
+        .from('card_payments')
+        .update({
+          fee_disposition: state,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('reference', row.reference);
+    }
+  } catch (e) {
+    error =
+      e instanceof Error ? e.message : 'Board refund reconciliation failed';
+    state = 'open';
+  }
+  if (state !== 'refunded' && state !== 'refund_pending') {
+    try {
+      await openRefundFailureTicket(svc, {
+        userId: row.user_id,
+        reference: row.reference,
+        amountNgn,
+      });
+    } catch (e) {
+      console.error(
+        '[cron/settle-legacy-holds] admin ticket failed',
+        row.reference,
+        e
+      );
+    }
+  }
+  return {
+    reference: row.reference,
+    payerUserId: row.user_id,
+    state,
+    refundAmountNgn: totalKobo / 100,
+    pct: 100,
+    gatewayRefundId,
+    error,
+    note: 'board',
+  };
 }
 
 async function run() {
@@ -79,27 +240,27 @@ async function run() {
 
   const { data } = await svc
     .from('card_payments')
-    .select('reference')
+    .select('reference, board_request_id, user_id, amount_ngn')
     .eq('kind', 'connection_fee')
     .eq('status', 'paid')
     .in('fee_disposition', ['open', 'refund_failed'])
     .order('created_at', { ascending: true })
     .limit(50);
 
-  const results: {
-    reference: string;
-    payerUserId: string;
-    state: string;
-    refundAmountNgn: number;
-    pct: number;
-    gatewayRefundId: number | string | null;
-  }[] = [];
+  const results: SettleResult[] = [];
 
-  for (const row of (data ?? []) as { reference: string }[]) {
+  for (const row of (data ?? []) as BoardCardRow[]) {
     // loadHeldFee re-checks the row (settled, board-free,
     // connection_fee) before any money moves.
     const fee = await loadHeldFee(svc, row.reference);
-    if (!fee) continue;
+    if (!fee) {
+      // Board-linked rows are not held fees; reconcile them
+      // against the gateway instead of skipping them.
+      if (row.board_request_id) {
+        results.push(await reconcileBoardRow(svc, row));
+      }
+      continue;
+    }
     const outcome = await attemptFeeRefund(svc, fee, { pctOverride: 100 });
     if (outcome.state === 'refund_failed') {
       try {
@@ -119,6 +280,7 @@ async function run() {
       refundAmountNgn: outcome.refundAmountNgn,
       pct: outcome.pct,
       gatewayRefundId: outcome.gatewayRefundId ?? null,
+      error: outcome.error ?? null,
     });
   }
 

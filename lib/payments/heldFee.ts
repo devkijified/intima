@@ -269,6 +269,8 @@ export interface FeeRefundOutcome {
   pct: number;
   /** The refund's id at the gateway, when one was in hand. */
   gatewayRefundId?: number | string;
+  /** The gateway's refusal message when the refund failed. */
+  error?: string;
 }
 
 /**
@@ -394,7 +396,7 @@ export async function attemptFeeRefund(
     }
     console.error(`held fee refund failed for ${fee.reference}: ${message}`);
     await setDisposition('refund_failed');
-    return { state: 'refund_failed', refundAmountNgn: refund, pct };
+    return { state: 'refund_failed', refundAmountNgn: refund, pct, error: message };
   }
 }
 
