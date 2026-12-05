@@ -24,7 +24,7 @@ import { POST_COPY } from '@/lib/content/copy';
  */
 
 const POST_COLS =
-  'id, provider_id, caption, access, ppv_price_coins, tier_min, status, review_status, reject_reason, scheduled_for, published_at, created_at';
+  'id, provider_id, caption, access, ppv_price_coins, tier_min, status, review_status, reject_reason, scheduled_for, published_at, created_at, features_another_person';
 
 export async function GET(req: NextRequest) {
   try {
@@ -101,6 +101,7 @@ export async function POST(req: NextRequest) {
       ppvPriceCoins?: unknown;
       tierMin?: unknown;
       scheduledFor?: unknown;
+      featuresAnotherPerson?: unknown;
     } | null;
 
     const itemIds = Array.isArray(body?.itemIds)
@@ -191,6 +192,8 @@ export async function POST(req: NextRequest) {
     }
     const byId = new Map(itemRows.map((i) => [i.id, i]));
 
+    const featuresAnotherPerson = body?.featuresAnotherPerson === true;
+
     const { data: post, error: postErr } = await svc
       .from('posts')
       .insert({
@@ -202,6 +205,7 @@ export async function POST(req: NextRequest) {
         status: scheduledFor ? 'scheduled' : 'pending_review',
         review_status: 'pending',
         scheduled_for: scheduledFor,
+        features_another_person: featuresAnotherPerson,
       })
       .select(POST_COLS)
       .single();

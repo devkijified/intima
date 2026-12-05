@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { maybeGrantReferralOnFirstTopup } from '@/lib/coins/referral';
 
 /**
  * Paystack, plug-and-play: set the secret key in the environment
@@ -260,6 +261,9 @@ export async function settleCoinTopup(
     coins: input.coins,
     amount_ngn: input.amountNgn,
   });
+  // Standards Phase 5: the member referral reward fires on the
+  // referred member's first completed coin top-up.
+  await maybeGrantReferralOnFirstTopup(svc, input.userId).catch(() => {});
   return { credited: true };
 }
 

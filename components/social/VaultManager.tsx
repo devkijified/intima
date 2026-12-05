@@ -5,7 +5,8 @@ import { createClient } from '@/lib/supabase/client';
 import { reencodeImage } from '@/lib/uploads/reencode';
 import { showToast } from '@/lib/toast';
 import { HelpTip } from '@/components/ui/Tooltip';
-import { POST_COPY } from '@/lib/content/copy';
+import { POST_COPY, BUSINESS_COPY } from '@/lib/content/copy';
+import { PerformerSection } from '@/components/content/PerformerSection';
 import { Camera, Loader2, Play, Save, Trash2 } from '@/lib/icons';
 
 /**
@@ -31,6 +32,7 @@ interface VaultItem {
   tags: string[];
   reviewStatus: string;
   rejectReason: string | null;
+  featuresAnotherPerson?: boolean;
   durationSeconds: number | null;
   usedIn: { posts: number; messages: number };
   url?: string;
@@ -73,6 +75,8 @@ export function VaultManager() {
   const [items, setItems] = useState<VaultItem[] | null>(null);
   const [myId, setMyId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [featuresAnother, setFeaturesAnother] = useState(false);
+  const [peopleOpenFor, setPeopleOpenFor] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({});
   const [folderDrafts, setFolderDrafts] = useState<Record<string, string>>({});
@@ -170,6 +174,7 @@ export function VaultManager() {
           storagePath: path,
           mediaType: isImage ? 'image' : 'video',
           durationSeconds: durationSeconds ?? undefined,
+          featuresAnotherPerson: featuresAnother,
         }),
       });
       const j = await res.json().catch(() => ({}));
@@ -260,6 +265,24 @@ export function VaultManager() {
           )}
           {uploading ? 'Uploading...' : 'Add a photo or video'}
         </button>
+        <label className="mt-3 flex items-center justify-between gap-3">
+          <span className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-neutral-400">
+            {BUSINESS_COPY.featuresAnotherLabel}
+            <HelpTip text={BUSINESS_COPY.performersHelp} />
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={featuresAnother}
+            onClick={() => setFeaturesAnother(!featuresAnother)}
+            className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${featuresAnother ? 'bg-[#AC244D]' : 'bg-neutral-300'}`}
+            style={{ touchAction: 'manipulation' }}
+          >
+            <span
+              className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform ${featuresAnother ? 'translate-x-[22px]' : 'translate-x-0.5'}`}
+            />
+          </button>
+        </label>
         <p className="mt-2 text-xs text-neutral-400">
           Photos are cleaned of location data before they upload. New items wait for review before they can be posted.
         </p>
@@ -326,6 +349,17 @@ export function VaultManager() {
                   >
                     <Save className="h-3.5 w-3.5" /> Save
                   </button>
+                  {item.featuresAnotherPerson && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPeopleOpenFor(peopleOpenFor === item.id ? null : item.id)
+                      }
+                      className="inline-flex min-h-[40px] items-center gap-1 rounded-full bg-neutral-100 px-4 py-1.5 text-[13px] font-semibold text-neutral-700 active:scale-95"
+                    >
+                      {BUSINESS_COPY.performersTitle}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -338,6 +372,11 @@ export function VaultManager() {
                     <Trash2 className="h-3.5 w-3.5" /> Delete
                   </button>
                 </div>
+                {item.featuresAnotherPerson && peopleOpenFor === item.id && (
+                  <div className="mt-3">
+                    <PerformerSection targetType="vault_item" targetId={item.id} />
+                  </div>
+                )}
               </div>
             </div>
           ))}

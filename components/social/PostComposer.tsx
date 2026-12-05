@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { showToast } from '@/lib/toast';
 import { CoinPrice } from '@/components/ui/CoinPrice';
 import { HelpTip } from '@/components/ui/Tooltip';
-import { POST_COPY } from '@/lib/content/copy';
+import { POST_COPY, BUSINESS_COPY } from '@/lib/content/copy';
+import { PerformerSection } from '@/components/content/PerformerSection';
 import { Check, ImageIcon, Loader2, Play, X } from '@/lib/icons';
 
 /**
@@ -51,6 +52,8 @@ export function PostComposer({
   const [tierMin, setTierMin] = useState(1);
   const [price, setPrice] = useState('');
   const [schedule, setSchedule] = useState('');
+  const [featuresAnother, setFeaturesAnother] = useState(false);
+  const [createdPostId, setCreatedPostId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -106,6 +109,7 @@ export function PostComposer({
           tierMin: access === 'subscribers' ? tierMin : undefined,
           ppvPriceCoins: access === 'ppv' ? Number(price) : undefined,
           scheduledFor: scheduledFor ?? undefined,
+          featuresAnotherPerson: featuresAnother,
         }),
       });
       const j = await res.json().catch(() => ({}));
@@ -114,6 +118,12 @@ export function PostComposer({
         return;
       }
       showToast(POST_COPY.postPendingReview);
+      // Flagged posts get their consent step next: she names the
+      // people in it before the sheet closes.
+      if (featuresAnother && j.post?.id) {
+        setCreatedPostId(j.post.id as string);
+        return;
+      }
       onCreated();
     } catch {
       setError('Could not create the post.');
@@ -276,16 +286,52 @@ export function PostComposer({
           <p className="mt-1 text-xs text-neutral-400">Africa/Lagos time. Leave empty to post as soon as review approves it.</p>
         </div>
 
-        {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
-        <button
-          type="button"
-          onClick={submit}
-          disabled={busy}
-          className="btn-luxe mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 px-5 py-3 text-sm disabled:opacity-50"
-        >
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-          {schedule ? POST_COPY.schedulePost : POST_COPY.submitForReview}
-        </button>
+        {!createdPostId && (
+          <label className="mt-4 flex items-center justify-between gap-3">
+            <span className={`${labelCls} flex items-center gap-1`}>
+              {BUSINESS_COPY.featuresAnotherLabel}
+              <HelpTip text={BUSINESS_COPY.performersHelp} />
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={featuresAnother}
+              onClick={() => setFeaturesAnother(!featuresAnother)}
+              className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${featuresAnother ? 'bg-[#AC244D]' : 'bg-neutral-300'}`}
+              style={{ touchAction: 'manipulation' }}
+            >
+              <span
+                className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform ${featuresAnother ? 'translate-x-[22px]' : 'translate-x-0.5'}`}
+              />
+            </button>
+          </label>
+        )}
+
+        {createdPostId ? (
+          <div className="mt-4">
+            <PerformerSection targetType="post" targetId={createdPostId} />
+            <button
+              type="button"
+              onClick={onCreated}
+              className="btn-luxe mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 px-5 py-3 text-sm"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+          <>
+            {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+            <button
+              type="button"
+              onClick={submit}
+              disabled={busy}
+              className="btn-luxe mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 px-5 py-3 text-sm disabled:opacity-50"
+            >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              {schedule ? POST_COPY.schedulePost : POST_COPY.submitForReview}
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

@@ -10,6 +10,11 @@ import { dvaCreditMath, settleDvaTopup } from '@/lib/payments/dva';
 import { settleConnectionFeePayment } from '@/lib/payments/settleConnection';
 import { settleOpenIfPaid, type BoardRequestRow } from '@/lib/board/board';
 import { settleVettingPayment } from '@/lib/vetting';
+import {
+  handleChargeDisputeCreate,
+  handleChargeDisputeResolve,
+  type PaystackDisputeData,
+} from '@/lib/payments/disputes';
 
 function service() {
   return createServiceClient(
@@ -27,6 +32,13 @@ interface PaystackEvent {
     authorization?: { channel?: string; receiver_bank_account_number?: string };
     customer?: { customer_code?: string };
     transaction?: { reference?: string };
+    // Dispute events (charge.dispute.create / resolve) carry the
+    // dispute id, its resolution, and the disputed transaction's
+    // reference here instead of a top-level charge reference.
+    id?: number | string;
+    status?: string;
+    resolution?: string | null;
+    transaction_reference?: string;
   };
 }
 
@@ -91,6 +103,26 @@ export async function POST(req: NextRequest) {
         .in('fee_disposition', ['refund_pending', 'refund_failed']);
     }
     return NextResponse.json({ ok: true, settled: 'refund' });
+  }
+
+  // Card disputes on coin top-ups (Standards Phase 5): a create
+  // freezes the member and opens an admin ticket, a resolve
+  // settles it (a loss claws the coins back, allowing a negative
+  // balance). Handled in lib/payments/disputes; signature
+  // verification above is the same one every event passes.
+  if (event?.event === 'charge.dispute.create' && event.data) {
+    const svc = service();
+    await handleChargeDisputeCreate(svc, event.data as PaystackDisputeData).catch(
+      (e) => console.error('dispute create handling failed', e)
+    );
+    return NextResponse.json({ ok: true, settled: 'dispute_create' });
+  }
+  if (event?.event === 'charge.dispute.resolve' && event.data) {
+    const svc = service();
+    await handleChargeDisputeResolve(svc, event.data as PaystackDisputeData).catch(
+      (e) => console.error('dispute resolve handling failed', e)
+    );
+    return NextResponse.json({ ok: true, settled: 'dispute_resolve' });
   }
 
   if (event?.event !== 'charge.success' || !event.data?.reference) {

@@ -7,6 +7,15 @@ import { Camera, Loader2, Lock, PictureInPicture2, Play, Trash2, X } from '@/lib
 import { SubscribeCard } from '@/components/social/SubscribeCard';
 import { HelpTip } from '@/components/ui/Tooltip';
 import { PhotoWatermark } from '@/components/media/PhotoWatermark';
+import {
+  ViewerWatermark,
+  useViewerLabel,
+  usePageHidden,
+  PAID_MEDIA_GUARD_CLASS,
+} from '@/components/media/ViewerWatermark';
+import { ReportSheet } from '@/components/content/ReportSheet';
+import { BUSINESS_COPY } from '@/lib/content/copy';
+import { Flag } from '@/lib/icons';
 import { useDock } from '@/components/dock/FloatingDock';
 
 const BUCKET = 'private-snaps';
@@ -138,6 +147,17 @@ export function PrivateSnaps({
   const [snaps, setSnaps] = useState<SnapItem[] | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [lightbox, setLightbox] = useState<SnapItem | null>(null);
+  const [reportSnap, setReportSnap] = useState<SnapItem | null>(null);
+
+  // Paid media protection (Phase 5): the lightbox carries a
+  // per-viewer watermark for non-owners, and its video pauses
+  // blurred when the page hides.
+  const viewerLabel = useViewerLabel();
+  const pageHidden = usePageHidden();
+  const lightboxVideoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (pageHidden) lightboxVideoRef.current?.pause();
+  }, [pageHidden]);
 
   // Owner add form state.
   const fileRef = useRef<HTMLInputElement>(null);
@@ -653,25 +673,46 @@ export function PrivateSnaps({
             onClick={(e) => e.stopPropagation()}
           >
             <PhotoWatermark username={providerUsername} variant="edge" />
+            {!ownerView && <ViewerWatermark label={viewerLabel} />}
             {lightbox.mediaType === 'image' ? (
               <img
                 src={lightbox.url}
                 alt={lightbox.caption ?? ''}
-                className="max-h-[80vh] w-full rounded-2xl object-contain"
+                className={`max-h-[80vh] w-full rounded-2xl object-contain ${PAID_MEDIA_GUARD_CLASS} ${pageHidden ? 'blur-md' : ''}`}
                 draggable={false}
               />
             ) : (
               <video
+                ref={lightboxVideoRef}
                 src={lightbox.url}
                 controls
                 playsInline
-                className="max-h-[80vh] w-full rounded-2xl"
+                className={`max-h-[80vh] w-full rounded-2xl ${PAID_MEDIA_GUARD_CLASS} ${pageHidden ? 'blur-md' : ''}`}
               />
             )}
             {lightbox.caption && (
               <p className="mt-3 text-center text-sm text-white/85">
                 {lightbox.caption}
               </p>
+            )}
+            {!ownerView && (
+              <p className="mt-2 text-center text-[11px] text-white/50">
+                {BUSINESS_COPY.screenshotLine}
+              </p>
+            )}
+            {!ownerView && (
+              <div className="mt-2 text-center">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setReportSnap(lightbox);
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-1 text-sm text-white/70 active:scale-95"
+                >
+                  <Flag className="h-4 w-4" /> {BUSINESS_COPY.reportAction}
+                </button>
+              </div>
             )}
             {lightbox.reviewStatus === 'pending' && (
               <p className="mt-2 text-center text-xs font-semibold text-gold">
@@ -686,6 +727,13 @@ export function PrivateSnaps({
             )}
           </div>
         </div>
+      )}
+      {reportSnap && (
+        <ReportSheet
+          targetType="vault_item"
+          targetId={reportSnap.id}
+          onClose={() => setReportSnap(null)}
+        />
       )}
     </div>
   );

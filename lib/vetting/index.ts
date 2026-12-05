@@ -21,7 +21,6 @@ import {
 } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
 import { markIdentityChecked } from '@/lib/verification/recheck';
-import { maybeGrantReferralReward } from '@/lib/payments/settleConnection';
 import {
   resolvePaystackConfig,
   listRefundsForTransaction,
@@ -549,8 +548,7 @@ export interface CompleteVettingInput {
  * settings window, the identity hash lands, a verifications row
  * records the decision in the same shape the older flow writes,
  * the profile syncs (verification_status, is_verified and
- * vetted_until), the member is told, and the referral reward
- * fires for a referred member's first completed Verification.
+ * vetted_until), and the member is told.
  */
 export async function completeVetting(
   svc: SupabaseClient,
@@ -647,12 +645,12 @@ export async function completeVetting(
     link: '/verification',
   }).catch(() => {});
 
-  // The referral reward moved here from the first connection:
-  // it fires when the referred person completes Verification.
-  // Same settings, same one-per-referee guard.
-  await maybeGrantReferralReward(svc, row.user_id, null, {
-    source: 'verification',
-  }).catch(() => {});
+  // The referral reward used to fire here, when the referred
+  // person completed Verification. Since Standards Phase 5 it
+  // fires on the referred member's first completed coin top-up
+  // instead (see lib/coins/referral): Verification is a gated,
+  // paid flow most members never finish, so the reward had
+  // effectively stopped paying.
 
   const updated = await loadRow(svc, row.id);
   return {

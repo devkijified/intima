@@ -1,10 +1,18 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, ChevronLeft, ChevronRight, Eye } from '@/lib/icons';
+import { X, ChevronLeft, ChevronRight, Eye, Flag } from '@/lib/icons';
 import { createClient } from '@/lib/supabase/client';
 import { HelpTip, Tooltip } from '@/components/ui/Tooltip';
 import { PhotoWatermark } from '@/components/media/PhotoWatermark';
+import {
+  ViewerWatermark,
+  useViewerLabel,
+  usePageHidden,
+  PAID_MEDIA_GUARD_CLASS,
+} from '@/components/media/ViewerWatermark';
+import { ReportSheet } from '@/components/content/ReportSheet';
+import { BUSINESS_COPY } from '@/lib/content/copy';
 import { formatCompactCount } from '@/lib/utils/helpers';
 
 export interface Story {
@@ -17,6 +25,9 @@ export interface Story {
   provider_name: string;
   provider_avatar: string | null;
   provider_username: string | null;
+  /** Fan club stories are paid media: they carry the per-viewer
+   * watermark and the other Phase 5 protections in the viewer. */
+  is_subscribers_only?: boolean;
 }
 
 interface StoryViewerProps {
@@ -56,6 +67,15 @@ export function StoryViewer({
   const [index, setIndex] = useState(initialIndex);
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [showReport, setShowReport] = useState(false);
+  // Paid media protection (Phase 5): fan club stories carry the
+  // per-viewer watermark, and the viewer pauses blurred when the
+  // page hides.
+  const viewerLabel = useViewerLabel();
+  const pageHidden = usePageHidden();
+  useEffect(() => {
+    if (pageHidden) setPaused(true);
+  }, [pageHidden]);
   const [viewCount, setViewCount] = useState<number | null>(null);
   const [myId, setMyId] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -192,6 +212,7 @@ export function StoryViewer({
 
   const isMine = myId !== null && story.provider_id === myId;
   const showCta = !isMine && (onViewProfile || onRequestConnection);
+  const paidStory = !!story.is_subscribers_only && !isMine;
 
   return (
     <div data-protect className="fixed inset-0 z-[90] bg-black">
@@ -229,6 +250,15 @@ export function StoryViewer({
             </p>
           </div>
         </button>
+        {!isMine && (
+          <button
+            onClick={() => setShowReport(true)}
+            aria-label={BUSINESS_COPY.reportAction}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/15 text-white"
+          >
+            <Flag className="h-5 w-5" />
+          </button>
+        )}
         <Tooltip label="Close">
         <button onClick={onClose} aria-label="Close" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
           <X className="h-5 w-5" />
@@ -280,7 +310,12 @@ export function StoryViewer({
         }}
       >
         {story.media_type === 'photo' ? (
-          <img src={story.media_url} alt="" className="h-full w-full object-cover" draggable={false} />
+          <img
+            src={story.media_url}
+            alt=""
+            className={`h-full w-full object-cover ${paidStory ? PAID_MEDIA_GUARD_CLASS : ''} ${paidStory && pageHidden ? 'blur-md' : ''}`}
+            draggable={false}
+          />
         ) : (
           <video
             ref={videoRef}
@@ -289,10 +324,11 @@ export function StoryViewer({
             playsInline
             onTimeUpdate={onVideoTime}
             onEnded={next}
-            className="h-full w-full object-cover"
+            className={`h-full w-full object-cover ${paidStory ? PAID_MEDIA_GUARD_CLASS : ''} ${paidStory && pageHidden ? 'blur-md' : ''}`}
           />
         )}
         <PhotoWatermark username={story.provider_username} variant="edge" />
+        {paidStory && <ViewerWatermark label={viewerLabel} />}
         <button
           aria-label="Previous"
           onClick={() => {
@@ -324,6 +360,9 @@ export function StoryViewer({
           <p className="mt-2 flex items-center gap-1.5 text-xs text-white/60">
             <Eye className="h-3.5 w-3.5" /> {formatCompactCount(viewCount)} views
           </p>
+        )}
+        {paidStory && (
+          <p className="mt-2 text-[11px] text-white/50">{BUSINESS_COPY.screenshotLine}</p>
         )}
         {showCta && (
           <div className="mt-3 flex gap-2">
@@ -368,6 +407,13 @@ export function StoryViewer({
         <ChevronRight className="h-5 w-5" />
       </button>
       </Tooltip>
+      {showReport && (
+        <ReportSheet
+          targetType="story"
+          targetId={story.id}
+          onClose={() => setShowReport(false)}
+        />
+      )}
     </div>
   );
 }

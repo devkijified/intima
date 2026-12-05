@@ -310,6 +310,18 @@ export async function POST(
         reason,
       });
       if (error) throw error;
+      // Standards Phase 5: comment reports also land in the one
+      // content_reports queue, so the admin content page sees
+      // posts, vault items, stories and comments together. The
+      // Phase 4 table stays as the detailed record.
+      await svc.from('content_reports').insert({
+        reporter_id: user.id,
+        target_type: 'comment',
+        target_id: commentId,
+        provider_id: post.provider_id,
+        reason: 'other',
+        details: reason,
+      });
       return NextResponse.json({ ok: true, reported: true });
     }
 

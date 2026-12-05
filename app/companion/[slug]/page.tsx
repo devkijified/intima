@@ -580,6 +580,8 @@ export default function ModelDetailPage() {
           provider_name: p.display_name ?? 'Intima companion',
           provider_avatar: p.avatar_url,
           provider_username: p.username ?? null,
+          is_subscribers_only:
+            (s as { is_subscribers_only?: boolean }).is_subscribers_only ?? false,
         }))
       )
       setLiveSessionId(liveRow?.id ?? null)

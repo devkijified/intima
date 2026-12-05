@@ -31,7 +31,7 @@ async function run() {
 
   const { data, error } = await svc
     .from('posts')
-    .select('id, provider_id, review_status, scheduled_for')
+    .select('id, provider_id, review_status, scheduled_for, features_another_person')
     .eq('status', 'scheduled')
     .lte('scheduled_for', nowIso)
     .order('scheduled_for', { ascending: true })
@@ -42,12 +42,27 @@ async function run() {
     provider_id: string;
     review_status: string;
     scheduled_for: string;
+    features_another_person: boolean;
   }[];
 
   let published = 0;
   let sentToReview = 0;
+  let waitingOnConsent = 0;
   for (const post of due) {
     if (post.review_status === 'approved') {
+      // Standards Phase 5: a flagged post whose performers are
+      // not all approved stays scheduled and waits; it publishes
+      // on a later run once the consent records clear.
+      if (post.features_another_person) {
+        const { data: ready } = await svc.rpc('content_performers_ready', {
+          p_target_type: 'post',
+          p_target_id: post.id,
+        });
+        if (ready !== true) {
+          waitingOnConsent += 1;
+          continue;
+        }
+      }
       const { error: updErr } = await svc
         .from('posts')
         .update({ status: 'published', published_at: nowIso, updated_at: nowIso })
@@ -83,7 +98,7 @@ async function run() {
     // scheduled, but if one is, it is left alone.
   }
 
-  return NextResponse.json({ ok: true, published, sentToReview });
+  return NextResponse.json({ ok: true, published, sentToReview, waitingOnConsent });
 }
 
 async function authorized(req: NextRequest): Promise<boolean> {

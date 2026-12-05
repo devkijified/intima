@@ -3,6 +3,7 @@ import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
 import { resolveAccountName, resolvePaystackConfig } from '@/lib/payments/paystack';
 import { requireIdentityRecheck } from '@/lib/verification/recheck';
+import { isPaymentFrozen } from '@/lib/payments/disputes';
 import { detectFlagsForUser } from '@/lib/safety/detect';
 
 /**
@@ -65,6 +66,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Only companions can cash out' }, { status: 403 });
     }
 
+    const service = createServiceClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!
+    );
+
+    // Standards Phase 5: an open card dispute freezes cash-out
+    // until the dispute resolves. The freeze lifts on its own
+    // when Paystack settles the dispute.
+    if (await isPaymentFrozen(service, user.id)) {
+      return NextResponse.json(
+        {
+          error:
+            'Cashing out is paused while a card payment dispute on your account is reviewed. It opens again on its own when the dispute is settled.',
+          code: 'payment_frozen',
+        },
+        { status: 403 }
+      );
+    }
+
     const { coins, bankName, accountNumber, accountName, bankCode } = await req.json();
     const coinAmount = Math.floor(Number(coins));
     if (!Number.isFinite(coinAmount) || coinAmount <= 0) {
@@ -76,11 +96,6 @@ export async function POST(req: NextRequest) {
     if (!/^\d{10}$/.test(accountNumber.trim())) {
       return NextResponse.json({ error: 'Account number must be 10 digits' }, { status: 400 });
     }
-
-    const service = createServiceClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
 
     // Minimum from platform settings.
     const { data: setting } = await service
@@ -279,5 +294,51 @@ export async function GET() {
     .order('created_at', { ascending: false })
     .limit(20);
 
-  return NextResponse.json({ requests: data ?? [] });
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('weekly_payout_opt_in')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  return NextResponse.json({
+    requests: data ?? [],
+    weeklyPayout: profile?.weekly_payout_opt_in === true,
+  });
+}
+
+/**
+ * PATCH /api/cashout/request
+ * Body: { weeklyPayout: boolean }
+ * The weekly payout opt-in (Standards Phase 5): when on, the
+ * Monday run files a cash-out request for the available balance
+ * into the admin queue, using the bank details from her most
+ * recent request. Off by default.
+ */
+export async function PATCH(req: NextRequest) {
+  const supabase = createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body.weeklyPayout !== 'boolean') {
+    return NextResponse.json({ error: 'weeklyPayout must be true or false' }, { status: 400 });
+  }
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .maybeSingle();
+  if (profile?.role !== 'model') {
+    return NextResponse.json({ error: 'Only companions can cash out' }, { status: 403 });
+  }
+
+  const { error } = await supabase
+    .from('profiles')
+    .update({ weekly_payout_opt_in: body.weeklyPayout })
+    .eq('id', user.id);
+  if (error) {
+    return NextResponse.json({ error: 'Could not save that. Please try again.' }, { status: 500 });
+  }
+  return NextResponse.json({ ok: true, weeklyPayout: body.weeklyPayout });
 }

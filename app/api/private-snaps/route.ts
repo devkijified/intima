@@ -32,7 +32,9 @@ import { requireAdult, ageRequiredResponse } from '@/lib/auth/adult';
  */
 
 const BUCKET = 'private-snaps';
-const SIGNED_URL_TTL_SECONDS = 3600;
+// Vault media is paid media: signed URLs live for one minute
+// (Standards Phase 5) and are minted fresh on every load.
+const SIGNED_URL_TTL_SECONDS = 60;
 const DEFAULT_COLLECTION = 'Fans Only';
 
 function service() {

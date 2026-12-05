@@ -52,7 +52,7 @@ export async function GET() {
     const service = svc();
     const { data: posts, error } = await service
       .from('posts')
-      .select('id, provider_id, caption, access, ppv_price_coins, tier_min, status, scheduled_for, created_at')
+      .select('id, provider_id, caption, access, ppv_price_coins, tier_min, status, scheduled_for, created_at, features_another_person')
       .eq('review_status', 'pending')
       .in('status', ['pending_review', 'scheduled'])
       .order('created_at', { ascending: true })
@@ -62,6 +62,7 @@ export async function GET() {
       id: string; provider_id: string; caption: string | null;
       access: string; ppv_price_coins: number | null; tier_min: number;
       status: string; scheduled_for: string | null; created_at: string;
+      features_another_person: boolean;
     }[];
 
     const providerIds = Array.from(new Set(rows.map((r) => r.provider_id)));
@@ -119,6 +120,7 @@ export async function GET() {
         status: r.status,
         scheduledFor: r.scheduled_for,
         createdAt: r.created_at,
+        featuresAnotherPerson: r.features_another_person === true,
         media: (mediaByPost.get(r.id) ?? []).map((m) => ({
           mediaType: m.media_type,
           url: urlByPath.get(m.storage_path) ?? null,
@@ -150,15 +152,38 @@ export async function POST(req: NextRequest) {
     const service = svc();
     const { data: post } = await service
       .from('posts')
-      .select('id, provider_id, status, review_status')
+      .select('id, provider_id, status, review_status, features_another_person')
       .eq('id', postId)
       .maybeSingle();
     if (!post) {
       return NextResponse.json({ error: 'Post not found' }, { status: 404 });
     }
-    const row = post as { id: string; provider_id: string; status: string; review_status: string };
+    const row = post as {
+      id: string; provider_id: string; status: string; review_status: string;
+      features_another_person: boolean;
+    };
     if (row.review_status !== 'pending') {
       return NextResponse.json({ error: 'This post has already been reviewed.' }, { status: 409 });
+    }
+
+    // Standards Phase 5: a post flagged as featuring another
+    // person cannot be approved for publishing until every named
+    // performer holds an approved consent record.
+    if (decision === 'approved' && row.features_another_person) {
+      const { data: ready } = await service.rpc('content_performers_ready', {
+        p_target_type: 'post',
+        p_target_id: postId,
+      });
+      if (ready !== true) {
+        return NextResponse.json(
+          {
+            error:
+              'This post is flagged as featuring another person, and not every named performer has an approved consent record yet. Review the consent queue first.',
+            code: 'performers_not_ready',
+          },
+          { status: 409 }
+        );
+      }
     }
 
     const nowIso = new Date().toISOString();

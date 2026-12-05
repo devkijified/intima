@@ -93,130 +93,14 @@ export async function intakeQuestionsFor(
     .slice(0, 3);
 }
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
- * Referral reward. Since Phase 1 of the meetups rebuild, the
- * trigger is the referred person completing Verification (see
- * lib/vetting completeVetting); the connection path below no
- * longer calls this. Best effort by design: any failure is
- * logged and swallowed so the triggering flow never breaks.
- * The referral_rewards row is inserted BEFORE crediting (its
- * unique index on referee_id is the double-pay guard); if the
- * credit fails, the row stays and an admin can reconcile.
- *
- * Amounts: a client referrer earns 100 coins. A companion
- * referrer was specced for one free boost credit, but boosts
- * have no credit concept (migration 027 only records paid
- * placements), so she gets 500 coins labeled referral instead.
- * Both go through credit_coins (migration 036) when that
- * function exists.
+ * The referral reward used to live here and fire on a genuinely
+ * new first connection. It now lives in lib/coins/referral and,
+ * since Standards Phase 5, fires on the referred member's first
+ * completed coin top-up on any rail. This re-export keeps the old
+ * import path working for the legacy connection routes.
  */
-export async function maybeGrantReferralReward(
-  svc: SupabaseClient,
-  clientId: string,
-  connectionId: string | null,
-  opts?: { source?: 'connection' | 'verification' }
-): Promise<void> {
-  try {
-    const { data: clientProfile } = await svc
-      .from('profiles')
-      .select('referred_by')
-      .eq('id', clientId)
-      .maybeSingle();
-    const referredBy = (clientProfile as { referred_by?: string | null } | null)
-      ?.referred_by?.trim();
-    if (!referredBy) return;
-
-    // referred_by stores a username from the share link (see migration
-    // 043); accept a raw profile uuid too.
-    let referrer: { id: string; role: string | null } | null = null;
-    if (UUID_RE.test(referredBy)) {
-      const { data } = await svc
-        .from('profiles')
-        .select('id, role')
-        .eq('id', referredBy)
-        .maybeSingle();
-      referrer = data;
-    } else {
-      const { data } = await svc
-        .from('profiles')
-        .select('id, role')
-        .eq('username', referredBy.toLowerCase())
-        .maybeSingle();
-      referrer = data;
-    }
-    if (!referrer || referrer.id === clientId) return;
-
-    const { data: existingReward } = await svc
-      .from('referral_rewards')
-      .select('id')
-      .eq('referee_id', clientId)
-      .maybeSingle();
-    if (existingReward) return;
-
-    // Reward amounts are owner settings (Admin, Settings); the
-    // literals are only the fallback when a row cannot be read.
-    const { data: rewardRows } = await svc
-      .from('platform_settings')
-      .select('key, value')
-      .in('key', ['referral_reward_companion_coins', 'referral_reward_client_coins']);
-    const rewardFor = (key: string, fallback: number) => {
-      const row = (rewardRows ?? []).find((r: { key: string }) => r.key === key) as { value?: unknown } | undefined;
-      const v = Number(row?.value);
-      return Number.isFinite(v) && v >= 0 ? Math.round(v) : fallback;
-    };
-    const coins = referrer.role === 'model'
-      ? rewardFor('referral_reward_companion_coins', 500)
-      : rewardFor('referral_reward_client_coins', 100);
-
-    const { error: rewardErr } = await svc.from('referral_rewards').insert({
-      referrer_id: referrer.id,
-      referee_id: clientId,
-      reward_kind: 'coins',
-      coins,
-      connection_id: connectionId,
-    });
-    if (rewardErr) {
-      // Unique violation means a concurrent request already granted it.
-      console.error('referral reward insert failed', rewardErr.message);
-      return;
-    }
-
-    try {
-      const { error: creditErr } = await svc.rpc('credit_coins', {
-        p_user_id: referrer.id,
-        p_amount: coins,
-        p_kind: 'referral',
-        p_ref: `referral-${clientId}`,
-        p_meta: {
-          referee_id: clientId,
-          connection_id: connectionId,
-          source: opts?.source ?? 'connection',
-        },
-      });
-      if (creditErr) {
-        console.error('referral credit_coins failed', creditErr.message);
-      } else {
-        await notifyUsers({
-          userIds: [referrer.id],
-          type: 'referral_reward',
-          title: 'Referral reward',
-          body:
-            opts?.source === 'verification'
-              ? `You earned ${coins} coins because someone you referred completed their Verification. The coins are in your wallet.`
-              : `You earned ${coins} coins because someone you referred made their first connection. The coins are in your wallet.`,
-          link: '/wallet',
-        }).catch(() => {});
-      }
-    } catch (e) {
-      console.error('referral credit_coins failed', e);
-    }
-  } catch (e) {
-    console.error('referral reward failed', e);
-  }
-}
+export { maybeGrantReferralReward } from '@/lib/coins/referral';
 
 /** Defensive read of the answers stored on a payment row. */
 function storedAnswers(raw: unknown): IntakeAnswer[] | null {
@@ -443,10 +327,10 @@ async function settle(
   await stampApplied(svc, feeForHold, providerId).catch(() => {});
 
   // The referral reward used to fire here, on a genuinely new
-  // first connection. It moved to Verification in Phase 1 of
-  // the meetups rebuild: lib/vetting completeVetting grants it
-  // when the referred person completes their ID check. This
-  // path is frozen anyway (Phase 0), so nothing is lost.
+  // first connection. Since Standards Phase 5 it fires on the
+  // referred member's first completed coin top-up instead (see
+  // lib/coins/referral). This path is frozen anyway (Phase 0),
+  // so nothing is lost.
 
   // Tell the companion right away (bell row plus push, best effort).
   await notifyUsers({

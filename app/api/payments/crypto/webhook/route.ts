@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { verifyIpnSignature, mapGatewayStatus } from '@/lib/payments/nowpayments';
 import { settleConnectionFeePayment } from '@/lib/payments/settleConnection';
+import { maybeGrantReferralOnFirstTopup } from '@/lib/coins/referral';
 
 function service() {
   return createServiceClient(
@@ -141,6 +142,9 @@ async function creditCoins(
     coins: payment.coins,
     amount_ngn: payment.amount_ngn,
   });
+  // Standards Phase 5: the member referral reward fires on the
+  // referred member's first completed coin top-up.
+  await maybeGrantReferralOnFirstTopup(svc, payment.user_id).catch(() => {});
 }
 
 /**

@@ -252,3 +252,73 @@ export const POST_COPY = {
     'You muted her fan messages. They still arrive in this chat, quietly, with no alert.',
 } as const;
 
+
+/**
+ * Creator business copy (Phase 5): earnings, payouts, disputes,
+ * media protection, takedown and co-performer consent. Money
+ * always carries its exact naira twin; the dispute policy and
+ * the screenshot line are plain operational wording, not legal
+ * text.
+ */
+export const BUSINESS_COPY = {
+  /** Shown beside the split wherever earnings are displayed. */
+  roundingNote:
+    'Your share is worked out on each payment on its own and rounded down to a whole coin, so a small payment can lose less than one coin to rounding.',
+  holdHelp:
+    'New earnings wait a few days before they can be cashed out, in case a card payment is reversed. The wait only covers recent earnings; older earnings are available.',
+  pendingLabel: 'Pending',
+  availableLabel: 'Available to cash out',
+  bySourceTitle: 'Earnings by source',
+  last30Label: 'Last 30 days',
+  lifetimeLabel: 'All time',
+  subscribersTitle: 'Your members',
+  subscribersHelp:
+    'Renewal rate counts members who stayed past their first month. Churn counts members who left in the last 30 days.',
+  statActive: 'Active members',
+  statNew: 'New, last 30 days',
+  statLapsed: 'Left, last 30 days',
+  statRenewal: 'Renewal rate',
+  statChurn: 'Churn, 30 days',
+  statAvgMonths: 'Average months a member stays',
+  postsTitle: 'Your posts',
+  livesTitle: 'Your live sessions',
+  statementTitle: 'Monthly statement',
+  statementHelp:
+    'A spreadsheet file with your earnings day by day for one month, plus the cash-outs in that month.',
+  downloadStatement: 'Download CSV',
+  /** The dispute policy, in plain words, on the coins page. */
+  disputePolicyTitle: 'If a card payment is disputed',
+  disputePolicy:
+    'If your bank asks for a coin payment back, that is called a dispute. While a dispute is open, buying coins by card and cashing out pause, and our team reviews it. If the bank decides against the payment, the coins from it are taken back; if your balance goes below zero, top up to clear it before you can spend again. If the bank decides in your favour, nothing is taken and the pause lifts.',
+  disputeHelp:
+    'A dispute is between you and your bank. Intima cannot cancel one, but our team will tell you what we know while it runs.',
+  /** The honest screenshot line, word for word, in the viewer. */
+  screenshotLine:
+    'We discourage screenshots, but no app can fully prevent them.',
+  watermarkHelp:
+    'Paid photos and videos carry a faint mark with the name of the member viewing them, and paid links expire quickly. This makes sharing easier to trace.',
+  takedownTitle: 'Report content',
+  takedownIntro:
+    'Tell us about a post, a vault item, a story or a comment that should not be on Intima, for example content of you posted without your permission. Our team reviews every report.',
+  takedownSent:
+    'Thank you. Your report is with our team. We review every report and act on the ones that break the rules.',
+  reportAction: 'Report',
+  reportTitle: 'Report this',
+  reportReasonLabel: 'What is wrong with it?',
+  reportDetailsLabel: 'Anything else we should know? (optional)',
+  reportEmailLabel: 'Your email, so we can reply (optional)',
+  reportSubmit: 'Send report',
+  reportSent: 'Report sent. Our team will review it.',
+  performersTitle: 'People in this content',
+  performersHelp:
+    'If another person appears in this post, name them here. The post stays in review until every named person has an approved consent record with a signed release on file. Members of Intima are covered by their own Verification.',
+  featuresAnotherLabel: 'This features another person',
+  performerNameLabel: 'Their full name',
+  performerMemberLabel: 'Or their Intima username, if they are a member',
+  performerDocsLabel: 'Their ID and signed release',
+  performerAdd: 'Add person',
+  performerPendingNote:
+    'Waiting for consent approval. Your post publishes once every named person is approved.',
+  guestAcceptance:
+    'You are joining this live with video. You confirm you are an adult and you agree to appear on camera in this live session.',
+} as const;

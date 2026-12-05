@@ -24,6 +24,7 @@ interface PendingPost {
   status: string
   scheduledFor: string | null
   createdAt: string
+  featuresAnotherPerson?: boolean
   media: PendingPostMedia[]
 }
 
@@ -165,6 +166,11 @@ export default function AdminPostsPage() {
                   {post.status === 'scheduled' && post.scheduledFor && (
                     <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-500">
                       Scheduled {formatWhen(post.scheduledFor)}
+                    </span>
+                  )}
+                  {post.featuresAnotherPerson && (
+                    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700 ring-1 ring-amber-200">
+                      Features another person: consent must be approved first
                     </span>
                   )}
                 </p>

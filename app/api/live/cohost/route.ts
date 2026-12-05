@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
+import { isVerifiedMember, recordStageAcceptance } from '@/lib/live/acceptance';
 
 /**
  * POST /api/live/cohost
@@ -90,6 +91,21 @@ export async function POST(req: NextRequest) {
     if (!row) {
       return NextResponse.json({ error: 'No invitation for this stream' }, { status: 404 });
     }
+
+    // Standards Phase 5: a co-host joins with video, so accepting
+    // requires a verified member, and the acceptance itself is
+    // stored. Declining needs neither.
+    if (accept && !(await isVerifiedMember(service, user.id))) {
+      return NextResponse.json(
+        {
+          error:
+            'Only verified members can join a live with video. Complete your Verification first, then accept again.',
+          code: 'not_verified',
+        },
+        { status: 403 }
+      );
+    }
+
     const { error } = await service
       .from('live_cohosts')
       .update({ status: accept ? 'accepted' : 'declined' })
@@ -97,6 +113,7 @@ export async function POST(req: NextRequest) {
     if (error) throw error;
 
     if (accept) {
+      await recordStageAcceptance(service, user.id, sessionId, 'cohost');
       const { data: me } = await service
         .from('profiles')
         .select('display_name')

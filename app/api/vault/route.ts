@@ -35,10 +35,11 @@ interface VaultRow {
   review_status: string;
   reject_reason: string | null;
   created_at: string;
+  features_another_person: boolean;
 }
 
 const VAULT_COLS =
-  'id, storage_path, bucket, kind, caption, folder, tags, duration_seconds, review_status, reject_reason, created_at';
+  'id, storage_path, bucket, kind, caption, folder, tags, duration_seconds, review_status, reject_reason, created_at, features_another_person';
 
 async function usedInCounts(
   svc: ReturnType<typeof serviceDb>,
@@ -108,6 +109,7 @@ export async function GET() {
         reviewStatus: i.review_status,
         rejectReason: i.reject_reason,
         createdAt: i.created_at,
+        featuresAnotherPerson: i.features_another_person === true,
         usedIn: counts.get(i.id) ?? { posts: 0, messages: 0 },
       })),
     });
@@ -146,6 +148,7 @@ export async function POST(req: NextRequest) {
       folder?: unknown;
       tags?: unknown;
       durationSeconds?: unknown;
+      featuresAnotherPerson?: unknown;
     } | null;
     const storagePath = body?.storagePath;
     if (typeof storagePath !== 'string' || !storagePath.startsWith(`${user.id}/`)) {
@@ -209,6 +212,7 @@ export async function POST(req: NextRequest) {
         tags,
         duration_seconds: durationSeconds,
         review_status: 'pending',
+        features_another_person: body?.featuresAnotherPerson === true,
       })
       .select(VAULT_COLS)
       .single();
@@ -225,6 +229,7 @@ export async function POST(req: NextRequest) {
         tags: item.tags ?? [],
         durationSeconds: item.duration_seconds,
         reviewStatus: item.review_status,
+        featuresAnotherPerson: item.features_another_person === true,
         createdAt: item.created_at,
         usedIn: { posts: 0, messages: 0 },
       },

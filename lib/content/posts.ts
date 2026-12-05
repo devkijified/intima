@@ -23,6 +23,11 @@ type ServiceClient = SupabaseClient;
 
 export const POST_MEDIA_TTL_SECONDS = 3600;
 
+/** Paid post media signs for one minute only (Standards Phase 5):
+ * a fresh URL is minted on every feed load and every open, so a
+ * copied link dies almost at once. Free posts keep the long TTL. */
+export const PAID_MEDIA_TTL_SECONDS = 60;
+
 export interface PostRow {
   id: string;
   provider_id: string;
@@ -235,22 +240,33 @@ export async function shapePosts(
   }
 
   // Sign originals for open posts and blurs for locked ones,
-  // grouped by bucket so each bucket signs in one call.
-  const signJobs = new Map<string, Set<string>>();
-  const addJob = (bucket: string, p: string) => {
-    const set = signJobs.get(bucket) ?? new Set<string>();
-    set.add(p);
-    signJobs.set(bucket, set);
+  // grouped by bucket and TTL so each group signs in one call.
+  // Paid originals (subscribers and PPV posts) sign at the short
+  // paid TTL; free originals and locked blurs keep the long one.
+  const accessByPost = new Map(posts.map((p) => [p.id, p.access]));
+  const signJobs = new Map<string, { bucket: string; ttl: number; paths: Set<string> }>();
+  const addJob = (bucket: string, p: string, ttl: number) => {
+    const key = `${bucket}|${ttl}`;
+    const job = signJobs.get(key) ?? { bucket, ttl, paths: new Set<string>() };
+    job.paths.add(p);
+    signJobs.set(key, job);
   };
   for (const m of media) {
-    if (openByPost.get(m.post_id)) addJob(m.bucket, m.storage_path);
-    else if (m.blur_path) addJob(m.bucket, m.blur_path);
+    if (openByPost.get(m.post_id)) {
+      const ttl =
+        accessByPost.get(m.post_id) === 'free'
+          ? POST_MEDIA_TTL_SECONDS
+          : PAID_MEDIA_TTL_SECONDS;
+      addJob(m.bucket, m.storage_path, ttl);
+    } else if (m.blur_path) {
+      addJob(m.bucket, m.blur_path, POST_MEDIA_TTL_SECONDS);
+    }
   }
   const urlByPath = new Map<string, string>();
-  for (const [bucket, paths] of Array.from(signJobs.entries())) {
+  for (const job of Array.from(signJobs.values())) {
     const { data: signed } = await svc.storage
-      .from(bucket)
-      .createSignedUrls(Array.from(paths), POST_MEDIA_TTL_SECONDS);
+      .from(job.bucket)
+      .createSignedUrls(Array.from(job.paths), job.ttl);
     for (const s of signed ?? []) {
       if (s.path && s.signedUrl && !s.error) urlByPath.set(s.path, s.signedUrl);
     }

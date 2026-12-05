@@ -149,6 +149,34 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Snap not found' }, { status: 404 });
   }
 
+  // Standards Phase 5: a vault item flagged as featuring another
+  // person cannot be approved until every named performer holds
+  // an approved consent record. The flag lives on vault_items
+  // (the private_snaps view predates the column).
+  if (decision === 'approved') {
+    const { data: item } = await db
+      .from('vault_items')
+      .select('features_another_person')
+      .eq('id', snapId)
+      .maybeSingle();
+    if (item?.features_another_person) {
+      const { data: ready } = await db.rpc('content_performers_ready', {
+        p_target_type: 'vault_item',
+        p_target_id: snapId,
+      });
+      if (ready !== true) {
+        return NextResponse.json(
+          {
+            error:
+              'This item is flagged as featuring another person, and not every named performer has an approved consent record yet. Review the consent queue first.',
+            code: 'performers_not_ready',
+          },
+          { status: 409 }
+        );
+      }
+    }
+  }
+
   const { data: updated, error } = await db
     .from('private_snaps')
     .update({

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolvePaystackConfig, type PaystackConfig } from './paystack';
+import { maybeGrantReferralOnFirstTopup } from '@/lib/coins/referral';
 
 /**
  * Paystack Dedicated Virtual Accounts (DVA): a permanent personal
@@ -304,5 +305,8 @@ export async function settleDvaTopup(
     coins: input.coins,
     amount_ngn: input.amountNgn,
   });
+  // Standards Phase 5: the member referral reward fires on the
+  // referred member's first completed coin top-up.
+  await maybeGrantReferralOnFirstTopup(svc, input.userId).catch(() => {});
   return { credited: true };
 }

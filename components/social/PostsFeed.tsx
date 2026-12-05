@@ -1,13 +1,20 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { showToast } from '@/lib/toast';
 import { formatCompactCount } from '@/lib/utils/helpers';
 import { CoinPrice } from '@/components/ui/CoinPrice';
 import { HelpTip } from '@/components/ui/Tooltip';
-import { POST_COPY } from '@/lib/content/copy';
+import { POST_COPY, BUSINESS_COPY } from '@/lib/content/copy';
+import {
+  ViewerWatermark,
+  useViewerLabel,
+  usePageHidden,
+  PAID_MEDIA_GUARD_CLASS,
+} from '@/components/media/ViewerWatermark';
 import { TipSheet } from '@/components/social/TipSheet';
+import { ReportSheet } from '@/components/content/ReportSheet';
 import { PostComposer } from '@/components/social/PostComposer';
 import {
   Clock,
@@ -69,7 +76,18 @@ interface FeedComment {
   mine: boolean;
 }
 
-function PostMediaView({ media }: { media: FeedMedia }) {
+function PostMediaView({ media, paid }: { media: FeedMedia; paid: boolean }) {
+  // Paid media protection (Phase 5): a per-viewer watermark over
+  // open paid media, no long-press save or drag, and a video
+  // pauses blurred when the page hides. Locked media shows only
+  // the server-made blur, so it needs none of this.
+  const viewerLabel = useViewerLabel();
+  const pageHidden = usePageHidden();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (pageHidden) videoRef.current?.pause();
+  }, [pageHidden]);
+
   if (media.locked) {
     if (media.blurUrl) {
       return (
@@ -101,22 +119,29 @@ function PostMediaView({ media }: { media: FeedMedia }) {
   }
   if (media.mediaType === 'video') {
     return (
-      <video
-        src={media.url}
-        className="max-h-[480px] w-full object-cover"
-        controls
-        playsInline
-        preload="metadata"
-      />
+      <div className="relative">
+        <video
+          ref={videoRef}
+          src={media.url}
+          className={`max-h-[480px] w-full object-cover ${paid ? PAID_MEDIA_GUARD_CLASS : ''} ${paid && pageHidden ? 'blur-md' : ''}`}
+          controls
+          playsInline
+          preload="metadata"
+        />
+        {paid && <ViewerWatermark label={viewerLabel} />}
+      </div>
     );
   }
   return (
-    <img
-      src={media.url}
-      alt=""
-      className="max-h-[480px] w-full object-cover"
-      draggable={false}
-    />
+    <div className="relative">
+      <img
+        src={media.url}
+        alt=""
+        className={`max-h-[480px] w-full object-cover ${paid ? PAID_MEDIA_GUARD_CLASS : ''} ${paid && pageHidden ? 'blur-md' : ''}`}
+        draggable={false}
+      />
+      {paid && <ViewerWatermark label={viewerLabel} />}
+    </div>
   );
 }
 
@@ -304,6 +329,7 @@ export function PostCard({
   const [unlocking, setUnlocking] = useState(false);
   const [unlockError, setUnlockError] = useState('');
   const [showTip, setShowTip] = useState(false);
+  const [showReport, setShowReport] = useState(false);
   const [removing, setRemoving] = useState(false);
 
   async function toggleLike() {
@@ -395,10 +421,17 @@ export function PostCard({
       {post.media.length > 0 && (
         <div>
           {post.media.map((m) => (
-            <PostMediaView key={m.id} media={m} />
+            <PostMediaView key={m.id} media={m} paid={post.access !== 'free'} />
           ))}
         </div>
       )}
+      {post.access !== 'free' &&
+        !isOwner &&
+        post.media.some((m) => !m.locked && m.url) && (
+          <p className="px-4 pt-2 text-[11px] text-neutral-400">
+            {BUSINESS_COPY.screenshotLine}
+          </p>
+        )}
       <div className="p-4">
         {isOwner && statusChip && (
           <p className="mb-2 flex items-center gap-1.5 text-xs font-medium text-neutral-500">
@@ -468,6 +501,16 @@ export function PostCard({
               {POST_COPY.tip}
             </button>
           )}
+          {!isOwner && (
+            <button
+              type="button"
+              onClick={() => setShowReport(true)}
+              aria-label={BUSINESS_COPY.reportAction}
+              className="ml-auto inline-flex min-h-[40px] items-center gap-1 text-sm text-neutral-400 active:scale-95"
+            >
+              <Flag className="h-4 w-4" /> {BUSINESS_COPY.reportAction}
+            </button>
+          )}
           {isOwner && post.status !== 'removed' && (
             <button
               type="button"
@@ -486,6 +529,13 @@ export function PostCard({
           toName={providerName}
           postId={post.id}
           onClose={() => setShowTip(false)}
+        />
+      )}
+      {showReport && (
+        <ReportSheet
+          targetType="post"
+          targetId={post.id}
+          onClose={() => setShowReport(false)}
         />
       )}
     </article>

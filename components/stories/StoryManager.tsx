@@ -7,6 +7,8 @@ import { HelpTip } from '@/components/ui/Tooltip';
 import { CONTACT_WARNING, scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck';
 import { resolveStoryList } from '@/lib/stories/media';
 import { reencodeImage } from '@/lib/uploads/reencode';
+import { BUSINESS_COPY } from '@/lib/content/copy';
+import { PerformerSection } from '@/components/content/PerformerSection';
 
 /**
  * Provider story manager: post a 24h story (photo/video + caption),
@@ -22,6 +24,14 @@ export function StoryManager() {
   const [caption, setCaption] = useState('');
   const [isVideo, setIsVideo] = useState(false);
   const [subscribersOnly, setSubscribersOnly] = useState(false);
+  const [featuresAnother, setFeaturesAnother] = useState(false);
+  // A story flagged as featuring another person is held back
+  // (inserted already expired, so nobody can see it) until every
+  // named performer holds an approved consent record; then she
+  // publishes it from here and its 24 hours start.
+  const [heldStoryId, setHeldStoryId] = useState<string | null>(null);
+  const [publishingHeld, setPublishingHeld] = useState(false);
+  const [heldMsg, setHeldMsg] = useState('');
   const [posting, setPosting] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -51,6 +61,19 @@ export function StoryManager() {
     // Her own bucket media resolves through the same server
     // route viewers use (she passes as the owner).
     setStories(await resolveStoryList(withViews));
+    // A held story (flagged, waiting on consent) from an earlier
+    // visit: surface it again so she can finish and publish it.
+    const { data: held } = await supabase
+      .from('stories')
+      .select('id')
+      .eq('provider_id', user.id)
+      .eq('features_another_person', true)
+      .lte('expires_at', new Date().toISOString())
+      .gt('created_at', new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString())
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    setHeldStoryId(held?.id ?? null);
     setLoading(false);
   };
 
@@ -70,19 +93,63 @@ export function StoryManager() {
     const supabase = createClient();
     const { data: { user } } = await supabase.auth.getUser();
     if (user) {
-      await supabase.from('stories').insert({
-        provider_id: user.id,
-        media_url: media,
-        media_type: isVideo ? 'video' : 'photo',
-        caption: caption.trim() || null,
-        is_subscribers_only: subscribersOnly,
-      });
+      const { data: inserted } = await supabase
+        .from('stories')
+        .insert({
+          provider_id: user.id,
+          media_url: media,
+          media_type: isVideo ? 'video' : 'photo',
+          caption: caption.trim() || null,
+          is_subscribers_only: subscribersOnly,
+          features_another_person: featuresAnother,
+          // A flagged story starts already expired: invisible to
+          // everyone until its consent records clear and she
+          // publishes it from the held panel below.
+          ...(featuresAnother ? { expires_at: new Date().toISOString() } : {}),
+        })
+        .select('id')
+        .single();
       setUrl('');
       setCaption('');
       setSubscribersOnly(false);
+      if (featuresAnother && inserted?.id) {
+        setHeldStoryId(inserted.id as string);
+        setFeaturesAnother(false);
+      }
       await load();
     }
     setPosting(false);
+  };
+
+  const publishHeld = async () => {
+    if (!heldStoryId || publishingHeld) return;
+    setPublishingHeld(true);
+    setHeldMsg('');
+    try {
+      const res = await fetch(
+        `/api/performers?targetType=story&targetId=${encodeURIComponent(heldStoryId)}`
+      );
+      const j = res.ok ? await res.json() : { performers: [] };
+      const records = (j.performers ?? []) as { status: string }[];
+      if (records.length === 0 || records.some((r) => r.status !== 'approved')) {
+        setHeldMsg(BUSINESS_COPY.performerPendingNote);
+        return;
+      }
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('stories')
+        .update({
+          expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        })
+        .eq('id', heldStoryId);
+      if (error) throw error;
+      setHeldStoryId(null);
+      await load();
+    } catch {
+      setHeldMsg('That did not work. Please try again.');
+    } finally {
+      setPublishingHeld(false);
+    }
   };
 
   const remove = async (id: string) => {
@@ -200,6 +267,16 @@ export function StoryManager() {
             Subscribers only
           </label>
           <HelpTip text="Only your fan club members can open a subscribers only story. It stays hidden from everyone else." />
+          <label className="flex items-center gap-2 text-sm text-neutral-600">
+            <input
+              type="checkbox"
+              checked={featuresAnother}
+              onChange={(e) => setFeaturesAnother(e.target.checked)}
+              className="h-4 w-4 accent-[#AC244D]"
+            />
+            {BUSINESS_COPY.featuresAnotherLabel}
+          </label>
+          <HelpTip text={BUSINESS_COPY.performersHelp} />
           {blocked && (
             <p className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
               {blockedMsg || CONTACT_WARNING}
@@ -215,6 +292,25 @@ export function StoryManager() {
           </button>
         </div>
       </div>
+
+      {heldStoryId && (
+        <div className="mt-5">
+          <p className="mb-2 text-sm font-semibold text-charcoal">
+            A story is waiting on consent approval. It is not visible to anyone yet.
+          </p>
+          <PerformerSection targetType="story" targetId={heldStoryId} />
+          {heldMsg && <p className="mt-2 text-sm text-amber-600">{heldMsg}</p>}
+          <button
+            onClick={publishHeld}
+            disabled={publishingHeld}
+            className="mt-3 flex min-h-[44px] items-center gap-1.5 rounded-full bg-primary px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+            style={{ touchAction: 'manipulation' }}
+          >
+            {publishingHeld && <Loader2 className="h-4 w-4 animate-spin" />}
+            Publish story
+          </button>
+        </div>
+      )}
 
       <div className="mt-5">
         {loading ? (

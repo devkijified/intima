@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
+import { maybeGrantReferralOnFirstTopup } from '@/lib/coins/referral';
 
 /**
  * POST /api/coins/transfer-confirm
@@ -79,6 +80,9 @@ export async function POST(req: NextRequest) {
       coins: intent.coins,
       amount_ngn: intent.amount_ngn,
     });
+    // Standards Phase 5: the member referral reward fires on the
+    // referred member's first completed coin top-up.
+    await maybeGrantReferralOnFirstTopup(svc, intent.user_id).catch(() => {});
 
     return NextResponse.json({ matched: true, coins: intent.coins, userId: intent.user_id });
   } catch (e) {

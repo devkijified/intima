@@ -19,6 +19,7 @@ import {
   updateParticipantPermission,
 } from '@/lib/live/server';
 import { notifyUsers } from '@/lib/push-server';
+import { recordStageAcceptance } from '@/lib/live/acceptance';
 
 /**
  * Guests and co-hosts (Phase 3 wave 2, pack item 3.1).
@@ -261,6 +262,11 @@ async function acceptRow(
       { onConflict: 'session_id,cohost_id' }
     );
     if (coErr) console.error('[live/guests] cohost standing write failed', coErr);
+    // Standards Phase 5: a video guest leaves a stored acceptance
+    // record. The verified Companion bar was applied when she
+    // asked to join and when she was invited; the record lands
+    // here, at the moment the video stage opens to her.
+    await recordStageAcceptance(service, row.user_id, session.id, 'guest');
   }
   const shaped = await shapeRow(service, updated as GuestRow);
   await announce(session, { type: 'accepted', userId: row.user_id, request: shaped });

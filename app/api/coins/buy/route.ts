@@ -8,6 +8,7 @@ import {
   resolvePaystackConfig,
   type PaymentChannel,
 } from '@/lib/payments/paystack';
+import { isPaymentFrozen } from '@/lib/payments/disputes';
 
 /**
  * POST /api/coins/buy
@@ -45,6 +46,21 @@ export async function POST(req: NextRequest) {
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY!
     );
+
+    // Standards Phase 5: an open card dispute freezes further
+    // card top-ups until the dispute resolves. Bank transfer
+    // top-ups stay open: they are also how a member clears a
+    // negative balance after a lost dispute.
+    if (channel !== 'bank_transfer' && (await isPaymentFrozen(service, user.id))) {
+      return NextResponse.json(
+        {
+          error:
+            'Buying coins by card is paused while a card payment dispute on your account is reviewed. You can still top up by bank transfer.',
+          code: 'payment_frozen',
+        },
+        { status: 403 }
+      );
+    }
     const { secretKey: secret } = await resolvePaystackConfig(service);
     if (!secret) {
       return NextResponse.json({ error: 'Payments not configured' }, { status: 503 });

@@ -6,6 +6,7 @@ import { coinsWithNgn, ngnForCoins } from '@/lib/utils/helpers'
 import { Coins, Loader2, Banknote, Clock, CheckCircle2, XCircle } from '@/lib/icons'
 import { HelpTip } from '@/components/ui/Tooltip'
 import { PullToRefresh } from '@/components/shared/PullToRefresh'
+import { EarningsInsights } from '@/components/earnings/EarningsInsights'
 
 
 interface CashoutRequest {
@@ -49,6 +50,8 @@ export default function EarningsPage() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
+  const [weeklyPayout, setWeeklyPayout] = useState(false)
+  const [weeklySaving, setWeeklySaving] = useState(false)
 
   const refresh = async () => {
     const supabase = createClient()
@@ -70,6 +73,7 @@ export default function EarningsPage() {
       .select('value').eq('key', 'cashout_min_coins').maybeSingle()
     const res = await fetch('/api/cashout/request')
     const hist = res.ok ? await res.json() : { requests: [] }
+    setWeeklyPayout(hist.weeklyPayout === true)
     setBalance(bal?.balance ?? 0)
     setLifetime(
       (txs ?? []).reduce((s, t) => s + (t.host_earnings_coins ?? 0), 0) +
@@ -126,6 +130,22 @@ export default function EarningsPage() {
     }
   }
 
+  const toggleWeekly = async (next: boolean) => {
+    setWeeklySaving(true)
+    try {
+      const res = await fetch('/api/cashout/request', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ weeklyPayout: next }),
+      })
+      if (res.ok) setWeeklyPayout(next)
+    } catch {
+      // Leave the switch as it was.
+    } finally {
+      setWeeklySaving(false)
+    }
+  }
+
   const coinValue = Number(coins) || 0
 
   return (
@@ -148,6 +168,11 @@ export default function EarningsPage() {
           ≈ {ngnForCoins(balance ?? 0)} · Lifetime earned: {lifetime === null ? '…' : coinsWithNgn(lifetime)}
         </p>
       </div>
+
+      {/* Creator business insights (Phase 5): pending versus
+          available, earnings by source, member analytics, post
+          and live stats, monthly statement. */}
+      <EarningsInsights />
 
       {/* Cash-out form */}
       <form onSubmit={submit} className="mt-5 rounded-3xl border border-neutral-200/80 bg-white p-5 shadow-xs">
@@ -236,6 +261,34 @@ export default function EarningsPage() {
           Coins are held when you request. Refunded in full if rejected.
         </p>
       </form>
+
+      {/* Weekly payout opt-in (Phase 5) */}
+      <div className="mt-5 flex items-start justify-between gap-3 rounded-3xl border border-neutral-200/80 bg-white p-5 shadow-xs">
+        <div>
+          <h2 className="flex items-center gap-1 text-sm font-bold uppercase tracking-widest text-neutral-400">
+            Weekly payout
+            <HelpTip text="With this on, we file a cash-out request for you every Monday for whatever is available, using the bank details from your last request. It lands in the same review queue as a request you make yourself." />
+          </h2>
+          <p className="mt-2 text-sm text-neutral-500">
+            {weeklyPayout
+              ? 'On. A payout request is filed for you every Monday when your available balance passes the minimum.'
+              : 'Off. Turn it on and we file a payout request for you every Monday, so you never have to ask.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={weeklyPayout}
+          disabled={weeklySaving}
+          onClick={() => toggleWeekly(!weeklyPayout)}
+          className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-60 ${weeklyPayout ? 'bg-primary' : 'bg-neutral-300'}`}
+          style={{ touchAction: 'manipulation' }}
+        >
+          <span
+            className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform ${weeklyPayout ? 'translate-x-[22px]' : 'translate-x-0.5'}`}
+          />
+        </button>
+      </div>
 
       {/* History */}
       {requests.length > 0 && (

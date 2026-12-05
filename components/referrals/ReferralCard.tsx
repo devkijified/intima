@@ -19,9 +19,9 @@ interface FriendRow {
 /**
  * Your referral link, with copy and share, plus the honest state
  * of everyone who joined through it. The reward rule it renders:
- * you earn when a friend who joined through your link opens their
- * first paid connection, 500 coins for a companion referrer, 100
- * for a client (lib/payments/settleConnection.ts). Self-contained:
+ * you earn when a friend who joined through your link buys coins
+ * for the first time, 500 coins for a companion referrer, 100
+ * for a client (lib/coins/referral). Self-contained:
  * fetches its own profile, rewards and referees.
  */
 type ClaimStatus = 'idle' | 'checking' | 'available' | 'unavailable' | 'claiming';
@@ -260,7 +260,7 @@ export function ReferralCard() {
         </button>
       </div>
       <p className="mt-2 text-xs leading-relaxed text-neutral-500">
-        You earn when a friend joins with your link and opens their first paid connection:{' '}
+        You earn when a friend joins with your link and buys coins for the first time:{' '}
         {coinsWithNgn(rewardCompanion)} if you are a companion, {coinsWithNgn(rewardClient)} as a client.
       </p>
       {friends.length > 0 && (
@@ -274,7 +274,7 @@ export function ReferralCard() {
                 </span>
               ) : (
                 <span className="shrink-0 text-xs text-neutral-400">
-                  Joined {new Date(f.joinedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · no connection yet
+                  Joined {new Date(f.joinedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · no top-up yet
                 </span>
               )}
             </div>
