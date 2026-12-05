@@ -199,7 +199,17 @@ export async function POST(req: Request) {
       durationSeconds,
       contentType: 'audio/mp4',
     })
-  } catch {
+  } catch (err) {
+    // Never fail silent: the error lands in error_logs so a
+    // broken transcode is diagnosable from the database.
+    try {
+      await db.from('error_logs').insert({
+        message: ('voice-finalize: ' + (err instanceof Error ? err.message : String(err))).slice(0, 900),
+        route: '/api/chat/voice-finalize',
+        source: 'api',
+        user_id: user.id,
+      })
+    } catch {}
     return NextResponse.json(
       { error: 'That voice note could not be prepared. Please try again.' },
       { status: 500 },
