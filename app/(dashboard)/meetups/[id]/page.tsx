@@ -9,6 +9,7 @@ import { showToast } from '@/lib/toast'
 import { MEETUP_COPY, timeLine, venueLine } from '@/lib/meetups/copy'
 import type { MeetupRow, PublicPerson, SafeVenueRow } from '@/lib/meetups/server'
 import { PlanPicker, type PlanChoice } from '@/components/meetups/PlanPicker'
+import { SafetyCard } from '@/components/meetups/SafetyCard'
 
 interface PlanData {
   meetup: MeetupRow
@@ -33,8 +34,9 @@ function icsStamp(iso: string): string {
  * The plan screen: the agreed public venue, its address, the
  * time window and the two people, with the change and cancel
  * actions. The calendar file carries the venue name and the
- * time only, never a person's name. The safety card arrives in
- * Phase 3; until then it is simply absent.
+ * time only, never a person's name. The safety card (Phase 3)
+ * sits under the plan card: check-ins, plan sharing, panic and
+ * the private feedback card.
  */
 export default function MeetupPlanPage() {
   const params = useParams()
@@ -209,6 +211,8 @@ export default function MeetupPlanPage() {
           </div>
         )}
       </div>
+
+      <SafetyCard meetupId={meetupId} />
 
       {pending && !cancelled && (
         <div className="card-luxe mt-4 p-5">

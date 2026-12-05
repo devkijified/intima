@@ -38,6 +38,7 @@ import { HelpSheet } from '@/components/safety/HelpSheet'
 import { ngnForCoins } from '@/lib/utils/helpers'
 import { HelpTip } from '@/components/ui/Tooltip'
 import { MeetupsCard } from '@/components/meetups/MeetupsCard'
+import { TrustedContactsCard } from '@/components/meetups/TrustedContactsCard'
 import { PageHeader } from '@/app/(dashboard)/_components/PageHeader'
 
 import { useCities } from '@/lib/citiesLive'
@@ -553,6 +554,10 @@ export default function ProfilePage() {
           Off by default; the card stays reachable while meetups
           are not launched yet so the flow can be set up early. */}
       <MeetupsCard />
+
+      {/* Trusted contacts (Phase 3): who receives this member's
+          meetup plans and safety alerts. */}
+      <TrustedContactsCard />
 
       {role === 'model' ? (
         <>

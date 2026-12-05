@@ -24,6 +24,12 @@ export type MeetupErrorCode =
   | 'unavailable'
   | 'already_pending'
   | 'expired'
+  | 'bad_state'
+  | 'not_participant'
+  | 'too_early'
+  | 'too_late'
+  | 'extension_limit'
+  | 'contact_limit'
   | 'failed';
 
 export class MeetupError extends Error {
@@ -51,6 +57,14 @@ export function meetupErrorMessage(code: MeetupErrorCode): string {
       return MEETUP_COPY.badPlan;
     case 'unavailable':
       return MEETUP_COPY.notAvailable;
+    case 'too_early':
+      return MEETUP_COPY.checkinTooEarly;
+    case 'too_late':
+      return MEETUP_COPY.checkinTooLate;
+    case 'extension_limit':
+      return MEETUP_COPY.extendLimit;
+    case 'contact_limit':
+      return MEETUP_COPY.contactLimit;
     default:
       return MEETUP_COPY.failed;
   }
@@ -64,6 +78,12 @@ const KNOWN_CODES: MeetupErrorCode[] = [
   'unavailable',
   'already_pending',
   'expired',
+  'bad_state',
+  'not_participant',
+  'too_early',
+  'too_late',
+  'extension_limit',
+  'contact_limit',
 ];
 
 /** Map a PostgREST error from a meetup function to a code. */

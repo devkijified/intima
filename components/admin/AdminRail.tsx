@@ -18,6 +18,7 @@ const ADMIN_NAV = [
   { href: '/admin/users', label: 'Users', Icon: Users },
   { href: '/admin/verifications', label: 'Verifications', Icon: UserCheck },
   { href: '/admin/safety', label: 'Safety', Icon: ShieldCheck },
+  { href: '/admin/meetups', label: 'Meetup safety', Icon: ShieldAlert },
   { href: '/admin/reports', label: 'Reports', Icon: Flag },
   { href: '/admin/errors', label: 'Errors', Icon: AlertTriangle },
   { href: '/admin/models', label: 'Companions', Icon: Heart },

@@ -61,6 +61,16 @@ export const EMAIL_TYPES = new Set<string>([
   // Contests and referrals
   'contest_won',
   'referral_reward',
+  // Meetup safety and verification outcomes (rebuild plan H):
+  // these carry account standing or a safety event, so they
+  // always get the email pass alongside the in-app row.
+  'vetting_verified',
+  'vetting_failed',
+  'meetup_accepted',
+  'safety_alert',
+  'meetup_reminder',
+  'meetup_checkin',
+  'meetup_safe_prompt',
 ])
 
 function serviceDb() {

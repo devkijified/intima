@@ -126,6 +126,101 @@ export const MEETUP_COPY = {
   // Calls
   callNeedsPlan:
     'Calls open once a meetup between you is confirmed. Send a request first.',
+
+  // Safety: trusted contacts
+  contactsTitle: 'Trusted contacts',
+  contactsExplainer:
+    'We only send them your plan summary when you share it or when you need help.',
+  contactsAbout:
+    'Name up to 3 people you trust. They get an email link and tap to confirm once. After that, you can send them a meetup plan, and we alert them if you do not confirm you are safe. They never see your messages, and they never see the other person\u2019s contact details, only the plan basics you choose to share.',
+  contactNameLabel: 'Their name',
+  contactEmailLabel: 'Their email',
+  contactPhoneLabel: 'Their WhatsApp number',
+  contactChannelEmail: 'Email',
+  contactChannelWhatsapp: 'WhatsApp',
+  contactAdd: 'Add contact',
+  contactLimit: 'You can add up to 3 trusted contacts.',
+  contactInvalidEmail: 'That email address does not look right. Check it and try again.',
+  contactInvalidPhone: 'That phone number does not look right. Check it and try again.',
+  contactNameNeeded: 'Give your contact a name first.',
+  contactAdded: 'We sent them a link to confirm.',
+  contactResent: 'We sent the link again.',
+  contactRemoved: 'Contact removed.',
+  contactWaiting: 'Waiting for them to confirm',
+  contactConfirmed: 'Confirmed',
+  contactDeclined: 'Declined',
+  contactResend: 'Send the link again',
+  contactRemove: 'Remove',
+  noContacts: 'You have not added a trusted contact yet.',
+  confirmIntro: '{name} added you as someone to check on. Tap to accept or decline.',
+  confirmAccept: 'Accept',
+  confirmDecline: 'Decline',
+  confirmDoneTitle: 'You are a trusted contact',
+  confirmDoneBody:
+    'Thank you. {name} can now share meetup plans with you, and we will email you if they do not confirm they are safe after a meetup.',
+  confirmDeclinedTitle: 'You declined',
+  confirmDeclinedBody: 'You will not receive plans or alerts from {name}.',
+  confirmInvalid: 'This link is not valid anymore. Ask them to send a new one.',
+
+  // Safety: sharing a plan
+  shareAction: 'Share this plan',
+  shareExplainer:
+    'Your contact sees the place, the date and time, and your first name. Nothing else.',
+  shareSent: 'Your plan was sent to {name}.',
+  shareNoContacts:
+    'Add a trusted contact and wait for them to confirm before you can share a plan.',
+  shareWhatsappUnavailable:
+    'WhatsApp is not set up yet. Pick a contact with an email address.',
+  safePageTitle: 'A meetup plan shared with you',
+  safeSharedBy: '{name} shared this plan with you.',
+  safeExpired: 'This plan has expired.',
+  safeInvalid: 'This link is not valid anymore.',
+
+  // Safety: check-in, safe, extend
+  safetyTitle: 'Staying safe',
+  safetyExplainer:
+    'Check in when you arrive and tell us you are safe when it ends. If we do not hear from you, we alert your confirmed trusted contacts and our team.',
+  arrivedAction: 'I have arrived',
+  arrivedState: 'Arrived',
+  notArrivedState: 'Not arrived yet',
+  safeAction: 'I am safe',
+  safeState: 'Safe',
+  notSafeState: 'Not confirmed safe yet',
+  extendAction: 'Give me more time',
+  checkinTooEarly: 'It is too early to check in. Check in opens 30 minutes before the start.',
+  checkinTooLate: 'This meetup has ended, so check-in is closed.',
+  extendedNote: 'You have until {time} now.',
+  extendLimit: 'You have used both extensions.',
+  youLabel: 'You',
+  theyArrived: 'They have arrived',
+  theySafe: 'They are safe',
+  theyWaiting: 'Waiting for them to check in',
+
+  // Safety: panic
+  panicAction: 'Get help now',
+  panicTitle: 'Get help now',
+  panicExplainer:
+    'This tells our team and your confirmed trusted contacts that you need help. It never shares your location.',
+  panicCallFirst: 'If you are in danger, call {number} first.',
+  panicCall: 'Call {number}',
+  panicSend: 'Send alert',
+  panicSent: 'Our team has been told. Stay on the line with {number} if you called.',
+  panicAlready: 'Your alert is already with our team.',
+
+  // Safety: feedback
+  feedbackTitle: 'How did it go?',
+  feedbackExplainer:
+    'Private. The other person never sees this, and it is never shown in public or used in any ranking.',
+  feedbackOutcomes: {
+    met_safe: 'Met safely',
+    did_not_meet: 'We did not meet',
+    felt_unsafe: 'I felt unsafe',
+    behaved_badly: 'Behaved badly',
+  } as Record<string, string>,
+  feedbackNotePlaceholder: 'Anything we should know? (optional)',
+  feedbackSend: 'Send feedback',
+  feedbackThanks: 'Thank you. Only our safety team can see this.',
+  feedbackDone: 'You already told us how this one went.',
 } as const;
 
 /** "{venue}, {area}" for the plan screen and hub cards. */
