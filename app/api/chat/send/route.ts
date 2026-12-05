@@ -7,7 +7,7 @@ import { CHAT_COPY } from '@/lib/content/copy';
 import { notifyNewMessage, type NewMessageKind } from '@/lib/chat/server';
 
 const MSG_COLS =
-  'id, sender_id, body, created_at, media_url, media_type, ppv_price_coins, unlocked_by, view_once, read_at, delivered_at, edited_at, deleted_at, reply_to_id, reply_snapshot, media_duration_seconds';
+  'id, sender_id, body, created_at, media_url, media_type, ppv_price_coins, unlocked_by, view_once, read_at, delivered_at, edited_at, deleted_at, reply_to_id, reply_snapshot, media_duration_seconds, client_id, waveform';
 
 /**
  * POST /api/chat/send
@@ -28,6 +28,13 @@ const MSG_COLS =
  * the solicitation incident record stay meetup-only. After the
  * write, the other side is notified by notifyNewMessage with
  * fixed push copy only.
+ *
+ * Phase 6: a send may carry a client_id from the offline
+ * outbox. An id that already landed returns its stored row
+ * instead of inserting a copy, so retries and outbox flushes
+ * (meetup threads included, through this same route) can never
+ * duplicate a message. Voice sends may also carry the waveform
+ * peaks the voice-finalize route computed.
  */
 export async function POST(req: NextRequest) {
   const supabase = createClient();
@@ -47,6 +54,8 @@ export async function POST(req: NextRequest) {
     viewOnce?: boolean;
     expiresAt?: string | null;
     ppvPriceCoins?: number | null;
+    clientId?: string | null;
+    waveform?: number[] | null;
   } | null;
   if (!body?.connectionId) {
     return NextResponse.json({ error: MEETUP_COPY.failed }, { status: 400 });
@@ -133,6 +142,38 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // Offline outbox dedupe (Phase 6): a send carries the
+  // client_id the composer minted for it. If that id already
+  // landed (the first attempt succeeded but its response was
+  // lost, or the outbox flushed twice), return the stored row
+  // and stop: no second copy, no second push, no rate limit
+  // charge. The partial unique index on (connection_id,
+  // sender_id, client_id) in migration 117 backs this.
+  const clientId =
+    typeof body.clientId === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.clientId)
+      ? body.clientId
+      : null;
+  if (clientId) {
+    const { data: existing } = await svc
+      .from('messages')
+      .select(MSG_COLS)
+      .eq('connection_id', thread.id)
+      .eq('sender_id', user.id)
+      .eq('client_id', clientId)
+      .maybeSingle();
+    if (existing) {
+      return NextResponse.json({ message: existing });
+    }
+  }
+  // Voice note peaks, computed server-side at finalize time.
+  // Sanitised hard: at most 64 entries, whole numbers 0 to 100.
+  const waveform = Array.isArray(body.waveform)
+    ? body.waveform
+        .slice(0, 64)
+        .map((v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0))))
+    : null;
+
   // Rate limit: 8 messages per 10 seconds per member per thread.
   const since = new Date(Date.now() - 10_000).toISOString();
   const { count } = await svc
@@ -191,6 +232,8 @@ export async function POST(req: NextRequest) {
         : {}),
       ...(body.viewOnce ? { view_once: true } : {}),
       ...(body.expiresAt ? { expires_at: body.expiresAt } : {}),
+      ...(clientId ? { client_id: clientId } : {}),
+      ...(waveform && waveform.length > 0 ? { waveform } : {}),
       ...(!isMeetup && body.ppvPriceCoins != null
         ? { ppv_price_coins: body.ppvPriceCoins }
         : {}),
@@ -198,6 +241,20 @@ export async function POST(req: NextRequest) {
     .select(MSG_COLS)
     .single();
   if (error || !row) {
+    // A concurrent flush of the same outbox entry can lose the
+    // race to the unique index; the winner's row is the answer.
+    if (clientId && (error as { code?: string } | null)?.code === '23505') {
+      const { data: winner } = await svc
+        .from('messages')
+        .select(MSG_COLS)
+        .eq('connection_id', thread.id)
+        .eq('sender_id', user.id)
+        .eq('client_id', clientId)
+        .maybeSingle();
+      if (winner) {
+        return NextResponse.json({ message: winner });
+      }
+    }
     return NextResponse.json({ error: MEETUP_COPY.failed }, { status: 500 });
   }
 

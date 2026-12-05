@@ -39,6 +39,21 @@ export async function notifyNewMessage(
     if (!recipientId || recipientId === senderId) return;
 
     const svc = serviceDb();
+    // Per-thread mute (Phase 6, thread_prefs): a member who
+    // muted this chat gets no notification row and no push for
+    // it, exactly like WhatsApp. The message itself lands as
+    // normal. Read failure fails open, like the rest of push.
+    try {
+      const { data: pref } = await svc
+        .from('thread_prefs')
+        .select('muted')
+        .eq('user_id', recipientId)
+        .eq('connection_id', thread.id)
+        .maybeSingle();
+      if ((pref as { muted?: boolean } | null)?.muted) return;
+    } catch {
+      // Mute is best effort; never let it break a notification.
+    }
     const [{ data: sender }, { data: recipient }] = await Promise.all([
       svc.from('profiles').select('display_name').eq('id', senderId).maybeSingle(),
       svc

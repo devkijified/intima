@@ -32,6 +32,55 @@ export interface PushPayload {
   tag?: string
 }
 
+// Quiet hours (Phase 6): members can silence push between two
+// times of day (profiles.push_quiet_*, default off, 22:00 to
+// 07:00 when on). The window is read in Africa/Lagos time and
+// may wrap past midnight. Only the device push is silenced:
+// notifyUsers still writes the in-app notification row, so
+// nothing is lost, it just does not buzz. Any read failure
+// fails open (the push goes out) rather than eating alerts.
+async function usersInQuietHours(
+  db: ReturnType<typeof serviceDb>,
+  userIds: string[]
+): Promise<Set<string>> {
+  const quiet = new Set<string>()
+  try {
+    const { data } = await db
+      .from('profiles')
+      .select('id, push_quiet_enabled, push_quiet_start, push_quiet_end')
+      .in('id', userIds)
+      .eq('push_quiet_enabled', true)
+    if (!data || data.length === 0) return quiet
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Lagos',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date())
+    const hh = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24
+    const mm = Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+    const nowMin = hh * 60 + mm
+    const toMin = (t: unknown) => {
+      const [h, m] = String(t ?? '').split(':').map(Number)
+      return (h || 0) * 60 + (m || 0)
+    }
+    for (const row of data as Array<{
+      id: string
+      push_quiet_start: string | null
+      push_quiet_end: string | null
+    }>) {
+      const start = toMin(row.push_quiet_start ?? '22:00')
+      const end = toMin(row.push_quiet_end ?? '07:00')
+      const inside =
+        start <= end ? nowMin >= start && nowMin < end : nowMin >= start || nowMin < end
+      if (inside) quiet.add(row.id)
+    }
+  } catch {
+    // Fail open: a broken quiet-hours read must not eat pushes.
+  }
+  return quiet
+}
+
 // Send a push to every subscribed device of the given users.
 // Best effort: expired/invalid subscriptions are pruned. Returns send count.
 export async function sendPushToUsers(
@@ -41,10 +90,13 @@ export async function sendPushToUsers(
   ensureConfigured()
   if (userIds.length === 0) return 0
   const db = serviceDb()
+  const quiet = await usersInQuietHours(db, userIds)
+  const targets = quiet.size > 0 ? userIds.filter((id) => !quiet.has(id)) : userIds
+  if (targets.length === 0) return 0
   const { data: subs } = await db
     .from('push_subscriptions')
     .select('user_id, endpoint, p256dh, auth')
-    .in('user_id', userIds)
+    .in('user_id', targets)
   if (!subs || subs.length === 0) return 0
 
   const body = JSON.stringify({

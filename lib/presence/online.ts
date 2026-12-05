@@ -57,8 +57,11 @@ function normalizeId(userId: string): string {
   return userId.startsWith('db-') ? userId.slice(3) : userId
 }
 
-/** Imperative read for non-React surfaces (map pins). */
+/** Imperative read for non-React surfaces (map pins). Gated by
+ * the viewer's own presence privacy choice, like every read:
+ * a member who hides their own last active sees nobody's. */
 export function isOnlineNow(userId: string | null | undefined): boolean {
+  if (!getShowLastActivePref()) return false
   return userId ? getStore().ids.has(normalizeId(userId)) : false
 }
 
@@ -76,4 +79,74 @@ export function useIsOnline(userId: string | null | undefined): boolean {
     () => (userId ? getStore().ids.has(normalizeId(userId)) : false),
     () => false,
   )
+}
+
+/**
+ * Presence privacy (Phase 6), the WhatsApp rule: a member can
+ * hide when they were last active (profiles.show_last_active,
+ * default on). Hiding is two-sided. The heartbeat stops
+ * tracking and stamping for a member who hides, so nobody sees
+ * their online state or last active time; and a member who
+ * hides cannot see anyone else's either, which this store
+ * enforces on every read: when the pref is off, isOnlineNow
+ * and useIsOnline answer false for everyone, and the chat
+ * header shows no presence line at all.
+ *
+ * The pref lives on the same window-global store so the
+ * heartbeat (writer) and every reader share one copy, exactly
+ * like the id set above. Default is on, matching the database
+ * default, until the heartbeat reads the real value.
+ */
+interface PrefStore {
+  showLastActive: boolean
+  listeners: Set<() => void>
+}
+
+const serverPref: PrefStore = { showLastActive: true, listeners: new Set() }
+
+function getPrefStore(): PrefStore {
+  if (typeof window === 'undefined') return serverPref
+  const w = window as unknown as { __intimaPresencePref?: PrefStore }
+  if (!w.__intimaPresencePref) {
+    w.__intimaPresencePref = { showLastActive: true, listeners: new Set() }
+  }
+  return w.__intimaPresencePref
+}
+
+export function setShowLastActivePref(show: boolean) {
+  const store = getPrefStore()
+  if (store.showLastActive === show) return
+  store.showLastActive = show
+  for (const fn of [...store.listeners]) fn()
+  // Online readers must re-answer too: hiding flips them all
+  // to false without the id set itself changing.
+  const ids = getStore()
+  for (const fn of [...ids.listeners]) fn()
+}
+
+export function getShowLastActivePref(): boolean {
+  return getPrefStore().showLastActive
+}
+
+function subscribePref(fn: () => void) {
+  const store = getPrefStore()
+  store.listeners.add(fn)
+  return () => {
+    store.listeners.delete(fn)
+  }
+}
+
+export function useShowLastActivePref(): boolean {
+  return useSyncExternalStore(
+    subscribePref,
+    () => getPrefStore().showLastActive,
+    () => true,
+  )
+}
+
+/** Online read gated by the viewer's own privacy choice. */
+export function useIsOnlineGated(userId: string | null | undefined): boolean {
+  const show = useShowLastActivePref()
+  const online = useIsOnline(userId)
+  return show && online
 }

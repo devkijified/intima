@@ -33,6 +33,9 @@ import {
   EyeSlash as SaxEyeSlash,
   ExportSquare as SaxExportSquare,
   ArrowForward as SaxArrowForward,
+  Archive as SaxArchive,
+  VolumeCross as SaxVolumeCross,
+  Link21 as SaxLink21,
   Flag as SaxFlag,
   Flash as SaxFlash,
   GalleryExport as SaxGalleryExport,
@@ -228,6 +231,9 @@ export const Zap = wrap(SaxMagicStar)
 
 export const Smile = wrap(SaxEmojiHappy)
 export const ReplyArrow = wrap(SaxArrowForward)
+export const ArchiveBox = wrap(SaxArchive)
+export const VolumeMute = wrap(SaxVolumeCross)
+export const LinkIcon = wrap(SaxLink21)
 
 /**
  * WhatsApp delivery ticks. IconSax has no bare single or double

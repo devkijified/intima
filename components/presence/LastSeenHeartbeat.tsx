@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { setOnlineUserIds, clearOnlineUserIds } from '@/lib/presence/online'
+import { setOnlineUserIds, clearOnlineUserIds, setShowLastActivePref } from '@/lib/presence/online'
 
 const KEY = 'intima_last_seen_ping'
 
@@ -55,15 +55,19 @@ export function LastSeenHeartbeat() {
     channel.subscribe((status) => {
       if (status === 'SUBSCRIBED' && !stopped) {
         subscribed = true
-        if (trackedUserId && !tracked && subscribed) {
-          tracked = true
-          void channel.track({ user_id: trackedUserId, online_at: new Date().toISOString() })
+        if (trackedUserId && !tracked) {
+          trackAs(trackedUserId)
         }
       }
     })
 
     function trackAs(userId: string) {
       trackedUserId = userId
+      // Presence privacy (Phase 6): a member who hides when
+      // they were last active is not tracked at all, so nobody
+      // sees them online. The id is still remembered, so
+      // turning the setting back on resumes tracking at once.
+      if (hidePresence) return
       // Tracking before the channel finishes subscribing does
       // not take; the subscribe callback re-tracks from
       // trackedUserId when it lands.
@@ -81,7 +85,53 @@ export function LastSeenHeartbeat() {
       }
     }
 
+    // Presence privacy state for the signed-in member. While
+    // hidePresence is true this tab neither tracks nor stamps.
+    // The subscribe callback above re-checks through trackAs,
+    // which honours the flag, so a hidden member never appears
+    // in the online set even mid sign-in.
+    let hidePresence = false
+    let prefUserId: string | null = null
+    let stampCleared = false
+
+    async function refreshPref(userId: string) {
+      try {
+        const { data } = await supabase
+          .from('profiles')
+          .select('show_last_active')
+          .eq('id', userId)
+          .single()
+        if (stopped) return
+        const show = (data as { show_last_active?: boolean | null } | null)?.show_last_active ?? true
+        prefUserId = userId
+        setShowLastActivePref(show)
+        if (!show && !hidePresence) {
+          hidePresence = true
+          untrack()
+          // Clear the stamp once, so nobody keeps reading an
+          // old "last active" time for a member who just hid.
+          if (!stampCleared) {
+            stampCleared = true
+            try {
+              await supabase.from('profiles').update({ last_seen_at: null }).eq('id', userId)
+            } catch {
+              /* best effort */
+            }
+          }
+        } else if (show && hidePresence) {
+          hidePresence = false
+          stampCleared = false
+          if (trackedUserId) trackAs(trackedUserId)
+        } else if (!show) {
+          hidePresence = true
+        }
+      } catch {
+        /* presence is best effort */
+      }
+    }
+
     async function stamp(uid: string) {
+      if (hidePresence) return
       try {
         await supabase
           .from('profiles')
@@ -96,6 +146,7 @@ export function LastSeenHeartbeat() {
     // it rides a keepalive fetch straight to PostgREST
     // instead of the supabase client.
     function stampAndGo() {
+      if (hidePresence) return
       const s = sessionRef
       if (!s) return
       try {
@@ -127,6 +178,10 @@ export function LastSeenHeartbeat() {
         } = await supabase.auth.getUser()
         if (!user || stopped) return
         localStorage.setItem(KEY, String(Date.now()))
+        // The minute cadence doubles as the privacy pref
+        // refresh: a toggle in settings takes hold here within
+        // a minute even if nothing else pokes the heartbeat.
+        await refreshPref(user.id)
         await stamp(user.id)
       } catch {
         /* presence is best effort */
@@ -150,7 +205,14 @@ export function LastSeenHeartbeat() {
           } catch {
             /* storage unavailable */
           }
-          void stamp(session.user.id)
+          // Read the privacy pref before stamping or tracking,
+          // so a hidden member never flashes online at sign-in.
+          void refreshPref(session.user.id).then(() => {
+            if (stopped) return
+            void stamp(session.user.id)
+            trackAs(session.user.id)
+          })
+          return
         }
         trackAs(session.user.id)
       }
@@ -165,7 +227,13 @@ export function LastSeenHeartbeat() {
     void supabase.auth.getSession().then(({ data: { session } }) => {
       if (stopped || !session?.user) return
       sessionRef = { userId: session.user.id, accessToken: session.access_token }
-      trackAs(session.user.id)
+      if (prefUserId !== session.user.id) {
+        void refreshPref(session.user.id).then(() => {
+          if (!stopped && session.user) trackAs(session.user.id)
+        })
+      } else {
+        trackAs(session.user.id)
+      }
     })
 
     const t = setInterval(() => ping(), 60_000)
@@ -173,8 +241,7 @@ export function LastSeenHeartbeat() {
       if (document.visibilityState === 'visible') {
         ping()
         if (trackedUserId && !tracked && subscribed) {
-          tracked = true
-          void channel.track({ user_id: trackedUserId, online_at: new Date().toISOString() })
+          trackAs(trackedUserId)
         }
       } else {
         // Backgrounded: no longer "online", and this moment

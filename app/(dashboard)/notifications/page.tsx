@@ -6,6 +6,8 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { pushState, subscribePush, unsubscribePush, PushState, iosNeedsInstall } from '@/lib/push-client'
+import { CHAT_COPY } from '@/lib/content/copy'
+import { setShowLastActivePref } from '@/lib/presence/online'
 import { Bell, Radio, Calendar, Star, MessageCircle, Info, CheckCheck, Smartphone, Phone } from '@/lib/icons'
 import { PageHeader } from '@/app/(dashboard)/_components/PageHeader'
 import { EmptyState } from '@/app/(dashboard)/_components/EmptyState'
@@ -52,6 +54,17 @@ export default function NotificationsPage() {
   // sender's name. Default on.
   const [hidePreviews, setHidePreviews] = useState(true)
   const [hideBusy, setHideBusy] = useState(false)
+  // Quiet hours (Phase 6, profiles.push_quiet_*): push stays
+  // silent between the two times (Lagos time). Default off.
+  const [quietEnabled, setQuietEnabled] = useState(false)
+  const [quietStart, setQuietStart] = useState('22:00')
+  const [quietEnd, setQuietEnd] = useState('07:00')
+  const [quietBusy, setQuietBusy] = useState(false)
+  // Presence privacy (Phase 6, profiles.show_last_active):
+  // the WhatsApp rule. Hide yours and you stop seeing
+  // everyone else's too. Default on.
+  const [showLastActive, setShowLastActive] = useState(true)
+  const [lastActiveBusy, setLastActiveBusy] = useState(false)
   const supabase = createClient()
 
   async function load() {
@@ -62,10 +75,25 @@ export default function NotificationsPage() {
     setNotifs((data ?? []) as Notif[])
     const { data: prof } = await supabase
       .from('profiles')
-      .select('hide_previews')
+      .select('hide_previews, show_last_active, push_quiet_enabled, push_quiet_start, push_quiet_end')
       .eq('id', user.id)
       .maybeSingle()
-    if (prof) setHidePreviews((prof as { hide_previews: boolean }).hide_previews)
+    if (prof) {
+      const p = prof as {
+        hide_previews: boolean
+        show_last_active?: boolean | null
+        push_quiet_enabled?: boolean | null
+        push_quiet_start?: string | null
+        push_quiet_end?: string | null
+      }
+      setHidePreviews(p.hide_previews)
+      const show = p.show_last_active ?? true
+      setShowLastActive(show)
+      setShowLastActivePref(show)
+      setQuietEnabled(!!p.push_quiet_enabled)
+      setQuietStart((p.push_quiet_start ?? '22:00').slice(0, 5))
+      setQuietEnd((p.push_quiet_end ?? '07:00').slice(0, 5))
+    }
     setLoading(false)
   }
 
@@ -146,6 +174,47 @@ export default function NotificationsPage() {
     setHideBusy(false)
   }
 
+  async function saveQuiet(patch: { enabled?: boolean; start?: string; end?: string }) {
+    setQuietBusy(true)
+    const { data: { user } } = await supabase.auth.getUser()
+    if (user) {
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          ...(patch.enabled !== undefined ? { push_quiet_enabled: patch.enabled } : {}),
+          ...(patch.start !== undefined ? { push_quiet_start: patch.start } : {}),
+          ...(patch.end !== undefined ? { push_quiet_end: patch.end } : {}),
+        })
+        .eq('id', user.id)
+      if (!error) {
+        if (patch.enabled !== undefined) setQuietEnabled(patch.enabled)
+        if (patch.start !== undefined) setQuietStart(patch.start)
+        if (patch.end !== undefined) setQuietEnd(patch.end)
+      }
+    }
+    setQuietBusy(false)
+  }
+
+  async function toggleLastActive() {
+    setLastActiveBusy(true)
+    const next = !showLastActive
+    const { data: { user } } = await supabase.auth.getUser()
+    if (user) {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ show_last_active: next })
+        .eq('id', user.id)
+      if (!error) {
+        setShowLastActive(next)
+        // The presence store flips at once: headers stop
+        // showing other people's state the moment yours hides,
+        // and the heartbeat stops tracking within the minute.
+        setShowLastActivePref(next)
+      }
+    }
+    setLastActiveBusy(false)
+  }
+
   const openNotif = async (n: Notif) => {
     if (!n.read) {
       await supabase.from('notifications').update({ read: true }).eq('id', n.id)
@@ -173,6 +242,17 @@ export default function NotificationsPage() {
           ) : undefined
         }
       />
+
+      {/* iPhone push banner (Phase 6): on iOS, a web app can
+          only receive push when it sits on the Home Screen.
+          Members in a plain Safari tab get the steps here, in
+          the place they came to turn alerts on. */}
+      {iosInstallNeeded && (
+        <div className="card-luxe mt-6 border border-gold/40 bg-gold/10 p-5 sm:p-6">
+          <p className="text-sm font-semibold text-charcoal">{CHAT_COPY.iosPushBannerTitle}</p>
+          <p className="mt-1 text-sm leading-relaxed text-neutral-600">{CHAT_COPY.iosPushBannerBody}</p>
+        </div>
+      )}
 
       <div className="card-luxe mt-6 p-5 sm:p-6">
         <div className="flex items-center gap-3">
@@ -222,6 +302,70 @@ export default function NotificationsPage() {
               (hidePreviews ? 'border border-neutral-300 text-charcoal hover:bg-neutral-50 active:scale-[0.98]' : 'btn-luxe')}
           >
             {hidePreviews ? 'Turn off' : 'Turn on'}
+          </button>
+        </div>
+        <div className="mt-4 border-t border-black/[0.05] pt-4">
+          <div className="flex items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-charcoal">{CHAT_COPY.quietHoursTitle}</p>
+              <p className="mt-0.5 text-sm text-neutral-500">
+                {quietEnabled ? CHAT_COPY.quietHoursOn : CHAT_COPY.quietHoursOff}
+              </p>
+            </div>
+            <button
+              onClick={() => void saveQuiet({ enabled: !quietEnabled })}
+              disabled={quietBusy}
+              className={'shrink-0 rounded-full px-4 py-2 min-h-[44px] text-xs font-semibold transition-all disabled:opacity-50 ' +
+                (quietEnabled ? 'border border-neutral-300 text-charcoal hover:bg-neutral-50 active:scale-[0.98]' : 'btn-luxe')}
+            >
+              {quietEnabled ? 'Turn off' : 'Turn on'}
+            </button>
+          </div>
+          {quietEnabled && (
+            <div className="mt-3 flex items-end gap-4">
+              <label className="flex flex-col gap-1">
+                <span className="text-sm font-medium text-neutral-500">{CHAT_COPY.quietFrom}</span>
+                <input
+                  type="time"
+                  value={quietStart}
+                  disabled={quietBusy}
+                  onChange={(e) => setQuietStart(e.target.value)}
+                  onBlur={() => {
+                    if (quietStart) void saveQuiet({ start: quietStart })
+                  }}
+                  className="rounded-xl bg-cream px-3 py-2.5 text-base text-charcoal outline-none focus:ring-2 focus:ring-gold/60"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-sm font-medium text-neutral-500">{CHAT_COPY.quietUntil}</span>
+                <input
+                  type="time"
+                  value={quietEnd}
+                  disabled={quietBusy}
+                  onChange={(e) => setQuietEnd(e.target.value)}
+                  onBlur={() => {
+                    if (quietEnd) void saveQuiet({ end: quietEnd })
+                  }}
+                  className="rounded-xl bg-cream px-3 py-2.5 text-base text-charcoal outline-none focus:ring-2 focus:ring-gold/60"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+        <div className="mt-4 flex items-center gap-3 border-t border-black/[0.05] pt-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-charcoal">{CHAT_COPY.lastActiveTitle}</p>
+            <p className="mt-0.5 text-sm text-neutral-500">
+              {showLastActive ? CHAT_COPY.lastActiveOn : CHAT_COPY.lastActiveOff}
+            </p>
+          </div>
+          <button
+            onClick={toggleLastActive}
+            disabled={lastActiveBusy}
+            className={'shrink-0 rounded-full px-4 py-2 min-h-[44px] text-xs font-semibold transition-all disabled:opacity-50 ' +
+              (showLastActive ? 'border border-neutral-300 text-charcoal hover:bg-neutral-50 active:scale-[0.98]' : 'btn-luxe')}
+          >
+            {showLastActive ? 'Turn off' : 'Turn on'}
           </button>
         </div>
       </div>

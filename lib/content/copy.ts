@@ -18,6 +18,65 @@ export const CHAT_COPY = {
   storyExpired: 'This story has expired.',
   storyLocked: 'This story is for fan club members only.',
   storyUnavailable: 'This story is not available.',
+  /** Voice notes (Phase 6): the note on this device is in a
+   * format the device cannot play (an unconverted webm or ogg
+   * recording, which iPhones refuse). The retry asks the server
+   * to convert it. */
+  voiceCannotPlay: 'This voice note cannot play on your device',
+  voiceConvertAction: 'Convert it',
+  voiceConverting: 'Converting…',
+  voiceConvertFailed: 'That did not convert. Please try again.',
+  /** Offline outbox (Phase 6): a queued send that has not
+   * landed yet. Tapping it tries again. */
+  notSent: 'Not sent, tap to retry',
+  /** Chat list search (Phase 6). */
+  searchChatsPlaceholder: 'Search chats and messages',
+  searchNoResults: 'No chats or messages match that search.',
+  searchMessagesHeading: 'Messages',
+  searchPeopleHeading: 'Chats',
+  /** Thread tools (Phase 6). */
+  mediaTabTitle: 'Media and links',
+  mediaTabHelp:
+    'Photos, videos and links shared in this chat. Links are shown as plain text here, so nothing opens by accident.',
+  mediaTabMedia: 'Media',
+  mediaTabLinks: 'Links',
+  mediaTabEmpty: 'Nothing shared here yet.',
+  linksTabEmpty: 'No links shared here yet.',
+  unreadDivider: 'Unread messages',
+  jumpToUnread: 'Jump to unread',
+  searchInChatPlaceholder: 'Search in this chat',
+  searchNoMatches: 'No matches in the loaded messages.',
+  /** Thread list actions (Phase 6). */
+  pinChat: 'Pin chat',
+  unpinChat: 'Unpin chat',
+  pinLimitReached: 'You can pin up to 3 chats.',
+  muteChat: 'Mute notifications',
+  unmuteChat: 'Unmute notifications',
+  archiveChat: 'Archive chat',
+  unarchiveChat: 'Unarchive chat',
+  archivedHeading: 'Archived',
+  showMoreChats: 'Show more chats',
+  /** Presence privacy (Phase 6): the WhatsApp rule. Hide yours
+   * and you stop seeing everyone else's too. */
+  lastActiveTitle: 'Show when I was last active',
+  lastActiveOn:
+    'On. People you chat with can see when you are active and when you were last active, and you can see theirs.',
+  lastActiveOff:
+    'Off. Nobody can see when you were last active, and you cannot see theirs either.',
+  /** Push quiet hours (Phase 6): push stays silent between the
+   * two times, in Lagos time. Messages still arrive in the app. */
+  quietHoursTitle: 'Quiet hours',
+  quietHoursOn:
+    'On. Push alerts stay silent between these times. Your messages still arrive in the app as normal.',
+  quietHoursOff:
+    'Off. Push alerts can arrive at any time. Turn this on to keep the night quiet.',
+  quietFrom: 'From',
+  quietUntil: 'Until',
+  /** iPhone push banner (Phase 6): iOS only allows web push
+   * for apps added to the Home Screen. */
+  iosPushBannerTitle: 'On iPhone, alerts need one extra step',
+  iosPushBannerBody:
+    'Apple only lets web apps send alerts when they sit on your Home Screen. Tap the Share button in Safari, choose Add to Home Screen, then open Intima from that icon and turn push on here.',
 } as const;
 
 /**

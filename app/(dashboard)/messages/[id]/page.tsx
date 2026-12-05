@@ -1,10 +1,10 @@
 'use client'
 
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import { useIsOnline } from '@/lib/presence/online'
+import { useIsOnlineGated, useShowLastActivePref } from '@/lib/presence/online'
 import { CHAT_TEMPLATES, PROVIDER_QUICK_REPLIES } from '@/lib/chat/templates'
 import ConnectionCare from '@/components/connections/ConnectionCare'
 import { FanBadge } from '@/components/social/FanBadge'
@@ -13,9 +13,17 @@ import { Tooltip, HelpTip } from '@/components/ui/Tooltip'
 import { IntimaLoader } from '@/components/shared/IntimaLoader'
 import { formatCompactPrice, coinsWithNgn } from '@/lib/utils/helpers'
 import { serviceTypeLabel } from '@/lib/connections/serviceType'
-import { ArrowLeft, Send, Sparkles, Lock, Timer, X, Image as ImageIcon, Smile, Mic, ReplyArrow, Edit, Copy, Trash2, Flag, Gift } from '@/lib/icons'
+import { ArrowLeft, Send, Sparkles, Lock, Timer, X, Image as ImageIcon, Smile, Mic, ReplyArrow, Edit, Copy, Trash2, Flag, Gift, Search, Clock, ChevronUp, ChevronDown, LinkIcon } from '@/lib/icons'
 import { TipSheet } from '@/components/social/TipSheet'
-import { POST_COPY } from '@/lib/content/copy'
+import { POST_COPY, CHAT_COPY } from '@/lib/content/copy'
+import {
+  newClientId,
+  outboxList,
+  outboxPut,
+  outboxRemove,
+  OUTBOX_BLOB_LIMIT,
+  type OutboxEntry,
+} from '@/lib/chat/outbox'
 import Ticks from '@/components/chat/Ticks'
 import VoiceNote from '@/components/chat/VoiceNote'
 import EmojiPicker from '@/components/chat/EmojiPicker'
@@ -56,12 +64,22 @@ interface Msg {
   reply_to_id?: string | null
   reply_snapshot?: ReplySnapshot | null
   media_duration_seconds?: number | null
+  /** The sender-minted uuid (migration 117): the offline
+   * outbox key and the server dedupe key for this message. */
+  client_id?: string | null
+  /** Real voice note peaks (0 to 100), computed server-side. */
+  waveform?: number[] | null
   /** Local only: an optimistic bubble whose insert is in flight. */
   _pending?: boolean
+  /** Local only: a queued send that has not landed. The bubble
+   * stays, marked "Not sent, tap to retry". */
+  _failed?: boolean
+  /** Local only: the outbox client_id this bubble belongs to. */
+  _clientId?: string
 }
 
 const MSG_COLS =
-  'id, sender_id, body, created_at, media_url, media_type, ppv_price_coins, unlocked_by, view_once, read_at, delivered_at, edited_at, deleted_at, reply_to_id, reply_snapshot, media_duration_seconds'
+  'id, sender_id, body, created_at, media_url, media_type, ppv_price_coins, unlocked_by, view_once, read_at, delivered_at, edited_at, deleted_at, reply_to_id, reply_snapshot, media_duration_seconds, client_id, waveform'
 
 interface ReactionRow {
   message_id: string
@@ -237,10 +255,15 @@ export default function ThreadPage() {
   const [viewerIsProvider, setViewerIsProvider] = useState(false)
   const [otherIsFan, setOtherIsFan] = useState(false)
 
+  // Presence privacy (Phase 6): when the viewer hides their own
+  // last active, the header shows nobody's, so the stamp poll
+  // below does not even run.
+  const showLastActive = useShowLastActivePref()
+
   // Keep the other person's last-active stamp fresh while the
   // thread is open, so "Active now" lands without a reload.
   useEffect(() => {
-    if (!other?.id) return
+    if (!other?.id || !showLastActive) return
     const otherId = other.id
     let stopped = false
     const supabase = createClient()
@@ -260,7 +283,7 @@ export default function ThreadPage() {
     }, 45_000)
     return () => { stopped = true; clearInterval(t) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [other?.id])
+  }, [other?.id, showLastActive])
   const [showIntake, setShowIntake] = useState(false)
   const [active, setActive] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -330,6 +353,22 @@ export default function ThreadPage() {
   const [showEmoji, setShowEmoji] = useState(false)
   const [peerTyping, setPeerTyping] = useState(false)
   const [highlightId, setHighlightId] = useState<string | null>(null)
+  // Phase 6 thread tools: the first message that was unread
+  // when the thread opened (captured before the mark-read
+  // write below), the media and links sheet, and in-thread
+  // search over the loaded messages.
+  const [firstUnreadId, setFirstUnreadId] = useState<string | null>(null)
+  const [unreadPill, setUnreadPill] = useState(false)
+  const [showMediaSheet, setShowMediaSheet] = useState(false)
+  const [mediaTab, setMediaTab] = useState<'media' | 'links'>('media')
+  const mediaSheet = useSheetDrag(() => setShowMediaSheet(false))
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchPos, setSearchPos] = useState(0)
+  const [searchBusy, setSearchBusy] = useState(false)
+  const msgsRef = useRef<Msg[]>([])
+  msgsRef.current = msgs
+  const flushingRef = useRef(false)
   const [recording, setRecording] = useState(false)
   const [recordSecs, setRecordSecs] = useState(0)
   const typingChannelRef = useRef<{ send: (args: Record<string, unknown>) => void } | null>(null)
@@ -554,6 +593,12 @@ export default function ThreadPage() {
         .slice()
         .reverse()
         .filter((m) => !m.expires_at || new Date(m.expires_at).getTime() > Date.now())
+      // Phase 6: remember the first message that was unread on
+      // arrival, before the mark-read write below clears it.
+      // The thread renders the unread divider there, with a
+      // jump pill while it sits off screen.
+      const firstUnread = fresh.find((m) => m.sender_id !== user.id && !m.read_at)
+      if (live && firstUnread) setFirstUnreadId(firstUnread.id)
       if (live) { setMsgs(fresh as Msg[]); setLoading(false) }
       // The msgs effect now scrolls to the bottom, smoothly,
       // so it takes a moment to land. Arm the settle timer:
@@ -655,7 +700,24 @@ export default function ThreadPage() {
                 .is('read_at', null)
                 .then(() => {})
             }
-            if (live) setMsgs((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]))
+            if (live)
+              setMsgs((prev) => {
+                if (prev.some((x) => x.id === m.id)) return prev
+                // Phase 6: my own send can beat its response
+                // back here. When the row carries the client_id
+                // of a pending outbox bubble, the bubble becomes
+                // the row in place instead of gaining a twin.
+                const cid = (m as Msg).client_id
+                if (cid) {
+                  const idx = prev.findIndex((x) => x._pending && x.client_id === cid)
+                  if (idx >= 0) {
+                    const next = [...prev]
+                    next[idx] = m
+                    return next
+                  }
+                }
+                return [...prev, m]
+              })
           }
         )
         .on(
@@ -670,6 +732,8 @@ export default function ThreadPage() {
                     ? {
                         ...x,
                         body: m.body ?? x.body,
+                        media_url: m.media_url ?? x.media_url,
+                        waveform: m.waveform ?? x.waveform,
                         read_at: m.read_at ?? x.read_at,
                         delivered_at: m.delivered_at ?? x.delivered_at,
                         edited_at: m.edited_at ?? x.edited_at,
@@ -830,6 +894,9 @@ export default function ThreadPage() {
     setLoadingEarlier(false)
   }
 
+  const loadEarlierRef = useRef(loadEarlier)
+  loadEarlierRef.current = loadEarlier
+
   /**
    * Report a single message from a meetup thread: the existing
    * report flow, carrying the meetup and the message id in the
@@ -941,7 +1008,7 @@ export default function ThreadPage() {
    */
   const sendViaServer = async (
     payload: Record<string, unknown>,
-  ): Promise<{ row: Msg | null; error: string | null }> => {
+  ): Promise<{ row: Msg | null; error: string | null; status: number }> => {
     try {
       const res = await fetch('/api/chat/send', {
         method: 'POST',
@@ -949,12 +1016,276 @@ export default function ThreadPage() {
         body: JSON.stringify({ connectionId, ...payload }),
       })
       const j = (await res.json()) as { message?: Msg; error?: string }
-      if (!res.ok) return { row: null, error: j.error ?? MEETUP_COPY.failed }
-      return { row: j.message ?? null, error: null }
+      if (!res.ok) return { row: null, error: j.error ?? MEETUP_COPY.failed, status: res.status }
+      return { row: j.message ?? null, error: null, status: res.status }
     } catch {
-      return { row: null, error: MEETUP_COPY.failed }
+      // Status 0 marks a network failure (offline, DNS, the
+      // request never landed): the outbox keeps those and
+      // retries. A server refusal (any real status) is final:
+      // its sentence is the answer.
+      return { row: null, error: MEETUP_COPY.failed, status: 0 }
     }
   }
+
+  /**
+   * Ask the server to prepare a just-uploaded voice note
+   * (Phase 6): webm and ogg become AAC m4a every phone can
+   * play, and the real waveform peaks come back. Best effort:
+   * a failure returns null and the note sends as recorded.
+   */
+  const finalizeVoice = async (
+    path: string,
+    durationSeconds: number | null,
+  ): Promise<{ path: string; waveform: number[]; durationSeconds: number } | null> => {
+    try {
+      const res = await fetch('/api/chat/voice-finalize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path,
+          ...(durationSeconds ? { durationSeconds } : {}),
+        }),
+      })
+      if (!res.ok) return null
+      const j = (await res.json()) as {
+        path?: string
+        waveform?: number[]
+        durationSeconds?: number
+      }
+      if (!j.path) return null
+      return {
+        path: j.path,
+        waveform: j.waveform ?? [],
+        durationSeconds: j.durationSeconds ?? durationSeconds ?? 0,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Deliver one outbox entry (Phase 6): upload its blob if it
+   * has not landed yet (voice notes detour through finalize
+   * for the transcode and waveform), then send through
+   * /api/chat/send with the entry's client_id, so the server
+   * dedupes a retry that secretly landed. Meetup threads take
+   * this same path, so their sends and flushes always pass the
+   * server scan, never a direct insert.
+   *
+   * Outcomes: 'sent' swaps the bubble for the stored row and
+   * drops the entry; 'offline' (network failure anywhere)
+   * leaves the entry queued and marks the bubble "Not sent,
+   * tap to retry"; 'refused' (the server answered no) drops
+   * the entry and the bubble and toasts the server's sentence,
+   * exactly as a refused send behaved before the outbox.
+   */
+  const deliverEntry = async (entryIn: OutboxEntry): Promise<'sent' | 'refused' | 'offline'> => {
+    let entry = entryIn
+    const tempId = `temp-${entry.clientId}`
+    setMsgs((prev) =>
+      prev.map((x) => (x.id === tempId ? { ...x, _pending: true, _failed: false } : x)),
+    )
+    const markFailed = () =>
+      setMsgs((prev) =>
+        prev.map((x) => (x.id === tempId ? { ...x, _pending: false, _failed: true } : x)),
+      )
+    try {
+      let mediaUrl = entry.uploadedPath ?? null
+      let waveform = entry.waveform ?? null
+      let durationSeconds = entry.durationSeconds ?? null
+      let previewUrl: string | null = null
+      if (entry.kind === 'voice' && !mediaUrl) {
+        if (!entry.blob) return 'refused'
+        const mime = entry.blobType || entry.blob.type || 'audio/webm'
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm'
+        const up = await uploadChatBlob(entry.blob, ext, mime)
+        mediaUrl = up.path
+        previewUrl = up.previewUrl
+        const fin = await finalizeVoice(up.path, durationSeconds)
+        if (fin) {
+          mediaUrl = fin.path
+          waveform = fin.waveform
+          durationSeconds = fin.durationSeconds || durationSeconds
+        }
+        entry = { ...entry, uploadedPath: mediaUrl, waveform }
+        await outboxPut(entry)
+      } else if (entry.kind === 'media' && !mediaUrl) {
+        if (!entry.blob) return 'refused'
+        const file =
+          entry.blob instanceof File
+            ? entry.blob
+            : new File([entry.blob], entry.fileName ?? 'media', { type: entry.blob.type })
+        const up = await uploadChatMedia(file)
+        mediaUrl = up.path
+        previewUrl = up.previewUrl
+        entry = { ...entry, uploadedPath: mediaUrl }
+        await outboxPut(entry)
+      }
+      const via = await sendViaServer({
+        body: entry.body,
+        clientId: entry.clientId,
+        ...(mediaUrl
+          ? {
+              mediaUrl,
+              mediaType:
+                entry.kind === 'voice' ? 'audio' : entry.kind === 'media' ? entry.mediaType ?? undefined : undefined,
+              ...(durationSeconds ? { mediaDurationSeconds: durationSeconds } : {}),
+            }
+          : {}),
+        ...(waveform && waveform.length > 0 ? { waveform } : {}),
+        ...(entry.replyToId
+          ? { replyToId: entry.replyToId, replySnapshot: entry.replySnapshot ?? undefined }
+          : {}),
+        ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
+      })
+      if (via.row) {
+        const m = via.row as Msg
+        if (previewUrl) setSignedUrls((prev) => ({ ...prev, [m.id]: previewUrl }))
+        setMsgs((prev) => {
+          const without = prev.filter((x) => x.id !== tempId)
+          return without.some((x) => x.id === m.id) ? without : [...without, m]
+        })
+        await outboxRemove(entry.clientId)
+        return 'sent'
+      }
+      if (via.status === 0) {
+        markFailed()
+        return 'offline'
+      }
+      await outboxRemove(entry.clientId)
+      setMsgs((prev) => prev.filter((x) => x.id !== tempId))
+      showToast(via.error ?? 'That message did not send. Please try again.')
+      return 'refused'
+    } catch {
+      markFailed()
+      return 'offline'
+    }
+  }
+  const deliverEntryRef = useRef(deliverEntry)
+  deliverEntryRef.current = deliverEntry
+
+  /** Flush this thread's outbox, oldest first, stopping at the
+   * first entry the network will not carry. */
+  const flushOutbox = async () => {
+    if (flushingRef.current) return
+    flushingRef.current = true
+    try {
+      const entries = await outboxList(connectionId)
+      for (const entry of entries) {
+        const r = await deliverEntryRef.current(entry)
+        if (r === 'offline') break
+      }
+    } finally {
+      flushingRef.current = false
+    }
+  }
+  const flushOutboxRef = useRef(flushOutbox)
+  flushOutboxRef.current = flushOutbox
+
+  /** Tap to retry on a "Not sent" bubble: redeliver its outbox
+   * entry. If the entry is gone (the in-memory fallback lost
+   * it on a reload), a text bubble rebuilds its entry from the
+   * bubble itself; the client_id is unchanged either way, so
+   * the server still dedupes. */
+  const retryFailed = async (m: Msg) => {
+    const cid = m._clientId ?? m.client_id ?? undefined
+    if (!cid || m._pending) return
+    const entries = await outboxList(connectionId)
+    const entry = entries.find((e) => e.clientId === cid)
+    if (entry) {
+      await deliverEntry(entry)
+      return
+    }
+    if (!m.media_url) {
+      const rebuilt: OutboxEntry = {
+        clientId: cid,
+        connectionId,
+        kind: 'text',
+        body: m.body,
+        replyToId: m.reply_to_id ?? null,
+        replySnapshot: m.reply_snapshot ?? null,
+        expiresAt: m.expires_at ?? null,
+        createdAt: Date.now(),
+      }
+      await outboxPut(rebuilt)
+      await deliverEntry(rebuilt)
+    }
+  }
+
+  // Restore this thread's queued bubbles on open, then flush:
+  // on the online event, on a 10 second timer, and whenever
+  // the app returns to the foreground (the brief's three
+  // triggers), plus once on mount.
+  const restoredOutboxRef = useRef(false)
+  useEffect(() => {
+    if (!me || restoredOutboxRef.current) return
+    restoredOutboxRef.current = true
+    let cancelled = false
+    void (async () => {
+      const entries = await outboxList(connectionId)
+      if (cancelled || entries.length === 0) return
+      const previews: Record<string, string> = {}
+      for (const e of entries) {
+        if (e.blob) {
+          try {
+            previews[`temp-${e.clientId}`] = URL.createObjectURL(e.blob)
+          } catch {
+            /* preview is decoration */
+          }
+        }
+      }
+      if (Object.keys(previews).length > 0) {
+        setSignedUrls((prev) => ({ ...prev, ...previews }))
+      }
+      const temps: Msg[] = entries.map((e) => ({
+        id: `temp-${e.clientId}`,
+        sender_id: me,
+        body: e.body,
+        created_at: new Date(e.createdAt).toISOString(),
+        media_url: previews[`temp-${e.clientId}`] ?? null,
+        media_type: e.kind === 'voice' ? 'audio' : e.kind === 'media' ? e.mediaType ?? null : null,
+        media_duration_seconds: e.durationSeconds ?? null,
+        reply_to_id: e.replyToId ?? null,
+        reply_snapshot: e.replySnapshot ?? null,
+        expires_at: e.expiresAt ?? null,
+        client_id: e.clientId,
+        _pending: false,
+        _failed: true,
+        _clientId: e.clientId,
+      }))
+      setMsgs((prev) => {
+        const add = temps.filter(
+          (t) => !prev.some((x) => x.id === t.id || (!!t.client_id && x.client_id === t.client_id)),
+        )
+        if (add.length === 0) return prev
+        return [...prev, ...add].sort((a, b) => a.created_at.localeCompare(b.created_at))
+      })
+      void flushOutboxRef.current()
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me, connectionId])
+
+  useEffect(() => {
+    const kick = () => {
+      void flushOutboxRef.current()
+    }
+    const onVis = () => {
+      if (document.visibilityState === 'visible') kick()
+    }
+    window.addEventListener('online', kick)
+    document.addEventListener('visibilitychange', onVis)
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') kick()
+    }, 10_000)
+    return () => {
+      window.removeEventListener('online', kick)
+      document.removeEventListener('visibilitychange', onVis)
+      clearInterval(t)
+    }
+  }, [])
 
   const send = async (body: string) => {
     const text = body.trim()
@@ -1000,50 +1331,54 @@ export default function ThreadPage() {
     }
 
     setSending(true)
-    // WhatsApp feel: the bubble appears at once with a clock tick,
-    // then the insert result swaps in and the tick becomes a tick.
-    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    // WhatsApp feel with the Phase 6 outbox: the composer
+    // mints a client_id, the entry queues first, and the
+    // bubble appears at once with a clock tick. deliverEntry
+    // swaps in the stored row on success; on a network failure
+    // the bubble stays as "Not sent, tap to retry" and the
+    // outbox flushes it later; on a server refusal the bubble
+    // goes away and the server's sentence toasts, as before.
     const quote = replyTarget
-    const temp: Msg = {
-      id: tempId,
-      sender_id: me,
+    const clientId = newClientId()
+    const entry: OutboxEntry = {
+      clientId,
+      connectionId,
+      kind: 'text',
       body: text.slice(0, 1000),
+      replyToId: quote?.id ?? null,
+      replySnapshot: quote ? snapshotOf(quote) : null,
+      expiresAt:
+        !isMeetupThread && disappearing
+          ? new Date(Date.now() + 24 * 3600 * 1000).toISOString()
+          : null,
+      createdAt: Date.now(),
+    }
+    await outboxPut(entry)
+    const temp: Msg = {
+      id: `temp-${clientId}`,
+      sender_id: me,
+      body: entry.body,
       created_at: new Date().toISOString(),
-      reply_to_id: quote?.id ?? null,
-      reply_snapshot: quote ? snapshotOf(quote) : null,
+      reply_to_id: entry.replyToId ?? null,
+      reply_snapshot: entry.replySnapshot ?? null,
+      expires_at: entry.expiresAt ?? null,
+      client_id: clientId,
       _pending: true,
+      _clientId: clientId,
     }
     setMsgs((prev) => [...prev, temp])
     setInput('')
     setReplyTarget(null)
     setShowTemplates(false)
-    let row: Msg | null = null
-    let sendError: string | null = null
-    // Every thread kind sends through the server route now: the
-    // writable rule and the scans hold for legacy threads too,
-    // and the push goes from the server, never from this tab.
-    const via = await sendViaServer({
-      body: text.slice(0, 1000),
-      ...(quote ? { replyToId: quote.id, replySnapshot: snapshotOf(quote) } : {}),
-      ...(!isMeetupThread && disappearing
-        ? { expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString() }
-        : {}),
-    })
-    row = via.row
-    sendError = via.error
-    setSending(false)
-    if (row) {
-      const m = row as Msg
-      setMsgs((prev) => {
-        const without = prev.filter((x) => x.id !== tempId)
-        return without.some((x) => x.id === m.id) ? without : [...without, m]
-      })
-    } else {
-      setMsgs((prev) => prev.filter((x) => x.id !== tempId))
+    const outcome = await deliverEntry(entry)
+    if (outcome === 'refused') {
+      // The server's sentence already toasted inside
+      // deliverEntry; give the words back, as a refused send
+      // always has.
       setInput(text)
       if (quote) setReplyTarget(quote)
-      showToast(sendError ?? 'That message did not send. Please try again.')
     }
+    setSending(false)
   }
 
   // Voice notes: record in the composer, upload the blob into the
@@ -1052,7 +1387,11 @@ export default function ThreadPage() {
     if (!active || recording) return
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
+      // Phase 6 mime order: mp4 first, so iPhones record AAC
+      // in an m4a-shaped file every phone can play. webm stays
+      // as the later fallback for browsers without mp4, and the
+      // server transcodes those at finalize time.
+      const mime = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm']
         .find((t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)) ?? ''
       const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
       recordChunksRef.current = []
@@ -1088,35 +1427,54 @@ export default function ThreadPage() {
 
   const sendVoiceNote = async (blob: Blob, mimeType: string, secs: number) => {
     if (!me || !active) return
-    const ext = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('ogg') ? 'ogg' : 'webm'
-    setUploading(true)
-    try {
-      const { path, previewUrl } = await uploadChatBlob(blob, ext, mimeType)
-      const quote = replyTarget
-      const via = await sendViaServer({
-        body: 'Voice note',
-        mediaUrl: path,
-        mediaType: 'audio',
-        mediaDurationSeconds: secs,
-        ...(quote ? { replyToId: quote.id, replySnapshot: snapshotOf(quote) } : {}),
-        ...(!isMeetupThread && disappearing
-          ? { expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString() }
-          : {}),
-      })
-      const row = via.row
-      const sendError = via.error
-      if (row) {
-        const m = row as Msg
-        setSignedUrls((prev) => ({ ...prev, [m.id]: previewUrl }))
-        setMsgs((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]))
-        setReplyTarget(null)
-      } else {
-        showToast(sendError ?? 'That voice note did not send. Please try again.')
-      }
-    } catch {
-      showToast('Voice note upload failed. Please try again.')
+    // Phase 6: a voice note is an outbox entry like a text.
+    // The bubble appears at once with the local recording as
+    // its preview; deliverEntry uploads it, runs it through
+    // /api/chat/voice-finalize (transcode to m4a plus the real
+    // waveform), and sends it with its client_id. Offline, the
+    // blob waits in the outbox (under the 5 MB cap) and the
+    // bubble reads "Not sent, tap to retry".
+    const quote = replyTarget
+    const clientId = newClientId()
+    const previewUrl = URL.createObjectURL(blob)
+    const entry: OutboxEntry = {
+      clientId,
+      connectionId,
+      kind: 'voice',
+      body: 'Voice note',
+      replyToId: quote?.id ?? null,
+      replySnapshot: quote ? snapshotOf(quote) : null,
+      expiresAt:
+        !isMeetupThread && disappearing
+          ? new Date(Date.now() + 24 * 3600 * 1000).toISOString()
+          : null,
+      blob,
+      blobType: mimeType,
+      mediaType: 'audio',
+      durationSeconds: secs,
+      createdAt: Date.now(),
     }
-    setUploading(false)
+    await outboxPut(entry)
+    const tempId = `temp-${clientId}`
+    const temp: Msg = {
+      id: tempId,
+      sender_id: me,
+      body: 'Voice note',
+      created_at: new Date().toISOString(),
+      media_url: previewUrl,
+      media_type: 'audio',
+      media_duration_seconds: secs,
+      reply_to_id: entry.replyToId ?? null,
+      reply_snapshot: entry.replySnapshot ?? null,
+      expires_at: entry.expiresAt ?? null,
+      client_id: clientId,
+      _pending: true,
+      _clientId: clientId,
+    }
+    setSignedUrls((prev) => ({ ...prev, [tempId]: previewUrl }))
+    setMsgs((prev) => [...prev, temp])
+    setReplyTarget(null)
+    await deliverEntry(entry)
   }
 
   const broadcastTyping = () => {
@@ -1136,6 +1494,48 @@ export default function ThreadPage() {
     if (!me || uploading || !active) return
     if (file.size > 50 * 1024 * 1024) {
       showToast('That file is too large. Please keep media under 50MB.')
+      return
+    }
+    // Phase 6: a file under the 5 MB outbox cap queues like a
+    // text, bubble first, so a dropped connection keeps the
+    // photo instead of losing it. Bigger files keep the direct
+    // path below: they were never promised a queue.
+    if (file.size <= OUTBOX_BLOB_LIMIT) {
+      const isVideo = file.type.startsWith('video/')
+      const clientId = newClientId()
+      const previewUrl = URL.createObjectURL(file)
+      const entry: OutboxEntry = {
+        clientId,
+        connectionId,
+        kind: 'media',
+        body: isVideo ? 'Video' : 'Photo',
+        expiresAt:
+          !isMeetupThread && disappearing
+            ? new Date(Date.now() + 24 * 3600 * 1000).toISOString()
+            : null,
+        blob: file,
+        blobType: file.type,
+        fileName: file.name,
+        mediaType: isVideo ? 'video' : 'image',
+        createdAt: Date.now(),
+      }
+      await outboxPut(entry)
+      const tempId = `temp-${clientId}`
+      const temp: Msg = {
+        id: tempId,
+        sender_id: me,
+        body: entry.body,
+        created_at: new Date().toISOString(),
+        media_url: previewUrl,
+        media_type: entry.mediaType ?? null,
+        expires_at: entry.expiresAt ?? null,
+        client_id: clientId,
+        _pending: true,
+        _clientId: clientId,
+      }
+      setSignedUrls((prev) => ({ ...prev, [tempId]: previewUrl }))
+      setMsgs((prev) => [...prev, temp])
+      await deliverEntry(entry)
       return
     }
     setUploading(true)
@@ -1242,8 +1642,106 @@ export default function ThreadPage() {
   // Live layer: the presence websocket knows the moment the
   // counterpart is in the app, ahead of any stamp. "Active
   // now" from here is exact; the stamp is for when they left.
-  const peerOnline = useIsOnline(other?.id ?? null)
-  const presenceLabel = peerOnline ? 'Active now' : lastActiveLabel
+  // Presence privacy (Phase 6): the gated read answers false
+  // for everyone while the viewer hides their own last active,
+  // and the stamp line hides too, so the header shows no
+  // presence at all in that state.
+  const peerOnline = useIsOnlineGated(other?.id ?? null)
+  const presenceLabel = !showLastActive ? null : peerOnline ? 'Active now' : lastActiveLabel
+
+  // In-thread search (Phase 6): matches over the messages
+  // loaded on this device, oldest first so next and previous
+  // walk the thread in reading order. When nothing loaded
+  // matches, the search widens by paging earlier history in
+  // (the meetup rule is untouched: this searches only what
+  // this member's own thread already holds on screen, and the
+  // cross-thread search lives server-side in chat_search).
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!searchOpen || q.length < 2) return [] as Msg[]
+    return msgs.filter((m) => !m.deleted_at && !!m.body && m.body.toLowerCase().includes(q))
+  }, [searchOpen, searchQuery, msgs])
+
+  const jumpToSearchMatch = (list: Msg[], pos: number) => {
+    if (list.length === 0) return
+    const clamped = ((pos % list.length) + list.length) % list.length
+    setSearchPos(clamped)
+    jumpToMessage(list[clamped].id)
+  }
+
+  const runSearch = async () => {
+    if (searchBusy) return
+    const q = searchQuery.trim().toLowerCase()
+    if (q.length < 2) return
+    const hit = (list: Msg[]) =>
+      list.filter((m) => !m.deleted_at && !!m.body && m.body.toLowerCase().includes(q))
+    if (hit(msgsRef.current).length > 0) {
+      const list = hit(msgsRef.current)
+      jumpToSearchMatch(list, list.length - 1)
+      return
+    }
+    setSearchBusy(true)
+    try {
+      let guard = 0
+      while (guard++ < 6) {
+        const before = msgsRef.current.length
+        await loadEarlierRef.current()
+        if (msgsRef.current.length === before) break
+        if (hit(msgsRef.current).length > 0) break
+      }
+      const list = hit(msgsRef.current)
+      if (list.length > 0) jumpToSearchMatch(list, list.length - 1)
+    } finally {
+      setSearchBusy(false)
+    }
+  }
+
+  // The media tab (Phase 6): every photo and video in this
+  // thread that is open to me, and every link pasted into it.
+  // Links render as plain text in the sheet, never as anchors:
+  // nothing in that tab can be tapped through anywhere.
+  const mediaItems = msgs.filter(
+    (m) =>
+      !!m.media_url &&
+      (m.media_type === 'image' || m.media_type === 'video') &&
+      !m.deleted_at &&
+      (m.sender_id === me || (m.ppv_price_coins ?? 0) <= 0 || (m.unlocked_by ?? []).includes(me ?? '')),
+  )
+  const linkItems = useMemo(() => {
+    const re = /(https?:\/\/[^\s]+|www\.[^\s]+)/g
+    const out: { id: string; url: string; sender_id: string; created_at: string }[] = []
+    for (const m of msgs) {
+      if (m.deleted_at || !m.body) continue
+      const found = m.body.match(re)
+      if (!found) continue
+      found.forEach((u, i) => {
+        out.push({
+          id: `${m.id}-${i}`,
+          url: u.replace(/[).,]+$/, ''),
+          sender_id: m.sender_id,
+          created_at: m.created_at,
+        })
+      })
+    }
+    return out
+  }, [msgs])
+
+  // The unread divider's jump pill: visible only while the
+  // divider itself is off screen.
+  useEffect(() => {
+    if (!firstUnreadId) {
+      setUnreadPill(false)
+      return
+    }
+    const el = document.querySelector('[data-unread-anchor]')
+    if (!el) return
+    const obs = new IntersectionObserver(
+      (entries) => setUnreadPill(!entries[0].isIntersecting),
+      { root: scrollRef.current ?? undefined },
+    )
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [firstUnreadId, msgs.length])
 
   return (
     // Full screen on mobile, WhatsApp style: the thread covers
@@ -1284,6 +1782,28 @@ export default function ThreadPage() {
             )}
           </p>
         </div>
+        <Tooltip label={CHAT_COPY.searchInChatPlaceholder} side="bottom" align="end">
+          <button
+            onClick={() => {
+              setSearchOpen((v) => !v)
+              setSearchQuery('')
+              setSearchPos(0)
+            }}
+            aria-label={CHAT_COPY.searchInChatPlaceholder}
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full hover:bg-cream ${searchOpen ? 'bg-cream text-primary' : 'text-charcoal'}`}
+          >
+            <Search className="h-5 w-5" />
+          </button>
+        </Tooltip>
+        <Tooltip label={CHAT_COPY.mediaTabTitle} side="bottom" align="end">
+          <button
+            onClick={() => setShowMediaSheet(true)}
+            aria-label={CHAT_COPY.mediaTabTitle}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-charcoal hover:bg-cream"
+          >
+            <ImageIcon className="h-5 w-5" />
+          </button>
+        </Tooltip>
         {!isMeetupThread && other && !viewerIsProvider && (
           <Tooltip label={POST_COPY.tipTitle} side="bottom" align="end">
             <button
@@ -1297,12 +1817,78 @@ export default function ThreadPage() {
         )}
       </div>
 
+      {/* In-thread search (Phase 6): searches the messages
+          loaded in this thread, paging earlier history in when
+          nothing loaded matches. Next and previous walk the
+          matches with the same jump and highlight a reply tap
+          uses. */}
+      {searchOpen && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-neutral-100 bg-white px-3 py-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-cream px-3 py-2">
+            <Search className="h-4 w-4 shrink-0 text-neutral-400" />
+            <input
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value)
+                setSearchPos(0)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void runSearch()
+                }
+              }}
+              placeholder={CHAT_COPY.searchInChatPlaceholder}
+              className="min-w-0 flex-1 bg-transparent text-base text-charcoal outline-none placeholder:text-neutral-400 md:text-sm"
+            />
+            {searchQuery.trim().length >= 2 && (
+              <span className="shrink-0 text-sm text-neutral-500">
+                {searchBusy
+                  ? 'Searching…'
+                  : searchMatches.length > 0
+                    ? `${Math.min(searchPos + 1, searchMatches.length)} of ${searchMatches.length}`
+                    : CHAT_COPY.searchNoMatches}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Previous match"
+            disabled={searchMatches.length === 0}
+            onClick={() => jumpToSearchMatch(searchMatches, searchPos - 1)}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full hover:bg-cream disabled:opacity-40"
+          >
+            <ChevronUp className="h-5 w-5 text-charcoal" />
+          </button>
+          <button
+            type="button"
+            aria-label="Next match"
+            disabled={searchMatches.length === 0}
+            onClick={() => jumpToSearchMatch(searchMatches, searchPos + 1)}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full hover:bg-cream disabled:opacity-40"
+          >
+            <ChevronDown className="h-5 w-5 text-charcoal" />
+          </button>
+          <button
+            type="button"
+            aria-label="Close search"
+            onClick={() => {
+              setSearchOpen(false)
+              setSearchQuery('')
+            }}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full hover:bg-cream"
+          >
+            <X className="h-5 w-5 text-charcoal" />
+          </button>
+        </div>
+      )}
+
       {/* Fan threads (Phase 4 mass messages): the member can mute
           her fan messages; a muted Companion's sends land quietly
           and never push. */}
       {isFanThread && !viewerIsProvider && other && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-100 bg-cream/60 px-4 py-2">
-          <span className="text-xs font-medium text-charcoal">
+          <span className="text-sm font-medium text-charcoal">
             {fanMuted ? POST_COPY.massMutedNote : `Fan messages from ${other.display_name ?? 'her'}`}
           </span>
           <button
@@ -1319,7 +1905,7 @@ export default function ThreadPage() {
                 setFanMuted(!next)
               }
             }}
-            className="shrink-0 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm active:scale-95"
+            className="shrink-0 rounded-full bg-white px-3 py-1.5 text-sm font-semibold text-neutral-700 shadow-sm active:scale-95"
           >
             {fanMuted ? 'Unmute' : 'Mute'}
           </button>
@@ -1338,7 +1924,7 @@ export default function ThreadPage() {
           everything stays inside Intima until the two meet. */}
       {isMeetupThread && (
         <div className="flex shrink-0 items-center gap-1.5 border-b border-neutral-100 bg-cream/60 px-4 py-2">
-          <span className="text-xs font-semibold text-charcoal">{MEETUP_COPY.maskedChat}</span>
+          <span className="text-sm font-semibold text-charcoal">{MEETUP_COPY.maskedChat}</span>
           <HelpTip text={MEETUP_COPY.maskedChatExplainer} />
         </div>
       )}
@@ -1366,7 +1952,7 @@ export default function ThreadPage() {
             aria-expanded={showIntake}
           >
             <span className="text-xs font-semibold text-charcoal">
-              {intakeAnswers.length > 0 ? 'Client answers' : 'Their request'}
+              {intakeAnswers.length > 0 ? 'Their answers' : 'Their request'}
             </span>
             <span className="text-xs font-semibold text-primary">{showIntake ? 'Hide' : 'View'}</span>
           </button>
@@ -1434,7 +2020,7 @@ export default function ThreadPage() {
                   type="button"
                   onClick={() => void loadEarlier()}
                   disabled={loadingEarlier}
-                  className="rounded-full bg-white/90 px-4 py-2 text-xs font-semibold text-charcoal shadow-sm disabled:opacity-50"
+                  className="rounded-full bg-white/90 px-4 py-2 text-sm font-semibold text-charcoal shadow-sm disabled:opacity-50"
                 >
                   {loadingEarlier ? 'Loading…' : 'Load earlier messages'}
                 </button>
@@ -1452,7 +2038,7 @@ export default function ThreadPage() {
                 (!!m.read_at ||
                   (!!m.media_url &&
                     mediaViews.some((v) => v.message_id === m.id && v.viewer_id !== me)))
-              const tickState = m._pending
+              const tickState = m._pending || m._failed
                 ? 'sending'
                 : seen
                   ? 'read'
@@ -1498,6 +2084,20 @@ export default function ThreadPage() {
                       </span>
                     </div>
                   )}
+                  {m.id === firstUnreadId && (
+                    <div
+                      data-unread-anchor
+                      role="separator"
+                      aria-label={CHAT_COPY.unreadDivider}
+                      className="flex items-center gap-2 py-1.5"
+                    >
+                      <span className="h-px flex-1 bg-primary/30" />
+                      <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-primary shadow-sm">
+                        {CHAT_COPY.unreadDivider}
+                      </span>
+                      <span className="h-px flex-1 bg-primary/30" />
+                    </div>
+                  )}
                   <span
                     data-swipe-badge
                     aria-hidden
@@ -1511,7 +2111,7 @@ export default function ThreadPage() {
                     onPointerDown={(e) => {
                       swipeRef.current[m.id] = { x: e.clientX, y: e.clientY, dx: 0 }
                       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current)
-                      if (!isDeleted && !m._pending) {
+                      if (!isDeleted && !m._pending && !m._failed) {
                         longPressTimerRef.current = setTimeout(() => {
                           suppressClickUntilRef.current = Date.now() + 600
                           setActionsFor(m)
@@ -1540,7 +2140,7 @@ export default function ThreadPage() {
                       e.currentTarget.style.transform = ''
                       const badge = e.currentTarget.parentElement?.querySelector('[data-swipe-badge]') as HTMLElement | null
                       if (badge) badge.style.opacity = '0'
-                      if (st && st.dx > 52 && !isDeleted && !m._pending) {
+                      if (st && st.dx > 52 && !isDeleted && !m._pending && !m._failed) {
                         setReplyTarget(m)
                         setEditTarget(null)
                         setTimeout(() => inputRef.current?.focus(), 60)
@@ -1590,7 +2190,7 @@ export default function ThreadPage() {
                               <span className={`block text-xs font-bold ${mine ? 'text-gold' : 'text-primary'}`}>
                                 {quoteSenderId === me ? 'You' : (other?.display_name ?? 'Them')}
                               </span>
-                              <span className={`block truncate text-[13px] ${mine ? 'text-white/80' : 'text-neutral-500'}`}>
+                              <span className={`block truncate text-sm ${mine ? 'text-white/80' : 'text-neutral-500'}`}>
                                 {quoteLabel}
                               </span>
                             </button>
@@ -1604,6 +2204,43 @@ export default function ThreadPage() {
                               durationSeconds={m.media_duration_seconds}
                               mine={mine}
                               played={!!m.read_at}
+                              waveform={m.waveform}
+                              onTranscodeRetry={async () => {
+                                // The stored file would not
+                                // play on this device: ask the
+                                // server to convert it, then let
+                                // the signed URL resolve again
+                                // against the new path.
+                                try {
+                                  const res = await fetch('/api/chat/voice-finalize', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ messageId: m.id }),
+                                  })
+                                  if (!res.ok) return false
+                                  const j = (await res.json()) as {
+                                    path?: string
+                                    waveform?: number[]
+                                  }
+                                  if (j.path) {
+                                    setMsgs((prev) =>
+                                      prev.map((x) =>
+                                        x.id === m.id
+                                          ? { ...x, media_url: j.path, waveform: j.waveform ?? x.waveform }
+                                          : x,
+                                      ),
+                                    )
+                                    setSignedUrls((prev) => {
+                                      const next = { ...prev }
+                                      delete next[m.id]
+                                      return next
+                                    })
+                                  }
+                                  return true
+                                } catch {
+                                  return false
+                                }
+                              }}
                               onPlayed={() => {
                                 if (mine || m.read_at) return
                                 const stamp = new Date().toISOString()
@@ -1654,6 +2291,18 @@ export default function ThreadPage() {
                       )}
                     </div>
                   </div>
+                  {mine && m._failed && !m._pending && (
+                    <div className="flex justify-end pr-1 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void retryFailed(m)}
+                        className="flex items-center gap-1.5 text-sm font-semibold text-red-600 [touch-action:manipulation]"
+                      >
+                        <Clock className="h-4 w-4" />
+                        {CHAT_COPY.notSent}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )
             })}
@@ -1662,8 +2311,22 @@ export default function ThreadPage() {
         )}
       </div>
 
+      {/* Jump to unread (Phase 6): shows only while the unread
+          divider sits off screen. */}
+      {unreadPill && firstUnreadId && (
+        <div className="flex shrink-0 justify-center pb-1">
+          <button
+            type="button"
+            onClick={() => jumpToMessage(firstUnreadId)}
+            className="rounded-full bg-charcoal px-4 py-2 text-sm font-semibold text-white shadow-md [touch-action:manipulation]"
+          >
+            {CHAT_COPY.jumpToUnread}
+          </button>
+        </div>
+      )}
+
       {screenshotNotice && (
-        <div className="shrink-0 border-t border-amber-100 bg-amber-50 px-4 py-2 text-center text-xs font-medium text-amber-700">
+        <div className="shrink-0 border-t border-amber-100 bg-amber-50 px-4 py-2 text-center text-sm font-medium text-amber-700">
           Screenshot attempt detected. Shared media is private between you two.
         </div>
       )}
@@ -1809,7 +2472,7 @@ export default function ThreadPage() {
                   <ImageIcon className="h-6 w-6 text-neutral-500" />
                   <span className="text-sm font-semibold">{uploading ? 'Uploading…' : 'Choose a photo or video'}</span>
                   <span className="px-6 text-center text-[11px] leading-snug text-neutral-500">
-                    It stays private until the client unlocks it
+                    It stays private until the other person unlocks it
                   </span>
                 </button>
               )}
@@ -1830,7 +2493,7 @@ export default function ThreadPage() {
                 <p className="pt-4 text-xs leading-snug text-neutral-500">
                   {Number(ppvPrice) > 0
                     ? <>Unlock price: <span className="font-semibold text-charcoal">{coinsWithNgn(Number(ppvPrice))}</span></>
-                    : 'Set the price the client pays to open it.'}
+                    : 'Set the price the other person pays to open it.'}
                 </p>
               </div>
               <button
@@ -1841,7 +2504,7 @@ export default function ThreadPage() {
               >
                 <span>
                   <span className="block text-sm font-semibold text-charcoal">View once</span>
-                  <span className="block text-xs text-neutral-500">It disappears after the client opens it once</span>
+                  <span className="block text-xs text-neutral-500">It disappears after the other person opens it once</span>
                 </span>
                 <span className={`flex h-7 w-12 shrink-0 items-center rounded-full px-1 transition-colors ${ppvViewOnce ? 'justify-end bg-primary' : 'justify-start bg-neutral-200'}`}>
                   <span className="h-5 w-5 rounded-full bg-white shadow" />
@@ -1855,8 +2518,114 @@ export default function ThreadPage() {
                 {sendingMedia ? 'Sending…' : 'Send locked'}
               </button>
               <p className="text-center text-[11px] leading-snug text-neutral-500">
-                Clients pay coins to view. You keep your share automatically.
+                Members pay coins to view. You keep your share automatically.
               </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Media and links sheet (Phase 6): everything shared in
+          this thread in one place. Photos and videos open in
+          the same media viewer the bubbles use. Links render
+          as plain text only, never as tappable anchors. */}
+      {showMediaSheet && (
+        <div className="fixed inset-0 z-[60]">
+          <div className="absolute inset-0 bg-black/50" onPointerDown={() => setShowMediaSheet(false)} />
+          <div
+            ref={mediaSheet.sheetRef}
+            className="absolute inset-x-0 bottom-0 flex max-h-[78%] flex-col rounded-t-3xl bg-white shadow-2xl"
+            style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div {...mediaSheet.handleProps} className="shrink-0 cursor-grab touch-none px-4 pb-1 pt-2.5 active:cursor-grabbing">
+              <div className="mx-auto h-1.5 w-11 rounded-full bg-neutral-300" />
+              <div className="mt-2.5 flex items-center justify-between">
+                <p className="flex items-center gap-1.5 font-display text-base font-semibold text-charcoal">
+                  {CHAT_COPY.mediaTabTitle}
+                  <HelpTip text={CHAT_COPY.mediaTabHelp} />
+                </p>
+                <button
+                  type="button"
+                  aria-label="Close media and links"
+                  onClick={() => setShowMediaSheet(false)}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-cream text-neutral-500"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex shrink-0 gap-2 px-4 pb-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setMediaTab('media')}
+                className={`flex min-h-[40px] items-center rounded-full px-4 py-1.5 text-sm font-semibold ${
+                  mediaTab === 'media' ? 'bg-charcoal text-white' : 'bg-cream text-neutral-600'
+                }`}
+              >
+                {CHAT_COPY.mediaTabMedia}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMediaTab('links')}
+                className={`flex min-h-[40px] items-center rounded-full px-4 py-1.5 text-sm font-semibold ${
+                  mediaTab === 'links' ? 'bg-charcoal text-white' : 'bg-cream text-neutral-600'
+                }`}
+              >
+                {CHAT_COPY.mediaTabLinks}
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
+              {mediaTab === 'media' ? (
+                mediaItems.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-neutral-500">{CHAT_COPY.mediaTabEmpty}</p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {mediaItems.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setShowMediaSheet(false)
+                          openMediaViewer(m)
+                        }}
+                        className="relative aspect-square overflow-hidden rounded-xl bg-cream [touch-action:manipulation]"
+                        aria-label={m.media_type === 'video' ? 'Open video' : 'Open photo'}
+                      >
+                        {signedUrls[m.id] ? (
+                          m.media_type === 'video' ? (
+                            <video src={signedUrls[m.id]} className="h-full w-full object-cover" muted playsInline preload="metadata" />
+                          ) : (
+                            <img src={signedUrls[m.id]} alt="" className="h-full w-full object-cover" draggable={false} />
+                          )
+                        ) : (
+                          <span className="flex h-full w-full items-center justify-center">
+                            <ImageIcon className="h-6 w-6 text-neutral-400" />
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )
+              ) : linkItems.length === 0 ? (
+                <p className="py-8 text-center text-sm text-neutral-500">{CHAT_COPY.linksTabEmpty}</p>
+              ) : (
+                <div className="flex flex-col divide-y divide-neutral-100">
+                  {linkItems.map((l) => (
+                    <div key={l.id} className="flex items-start gap-2.5 py-3">
+                      <LinkIcon className="mt-0.5 h-4 w-4 shrink-0 text-neutral-400" />
+                      <div className="min-w-0 flex-1">
+                        {/* Plain text on purpose: a link in
+                            this tab is shown, never linked. */}
+                        <p className="select-all break-all text-sm leading-snug text-charcoal">{l.url}</p>
+                        <p className="mt-0.5 text-[11px] text-neutral-400">
+                          {l.sender_id === me ? 'You' : (other?.display_name ?? 'Them')} · {fmtTime(l.created_at)}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1893,7 +2662,7 @@ export default function ThreadPage() {
           mic button that becomes the send button once you type. */}
       <div className="shrink-0 px-3 pb-3 pt-1">
         {!loading && !active && (
-          <p className="mx-auto mb-2 w-fit max-w-full rounded-full bg-amber-100 px-3.5 py-1.5 text-center text-xs font-medium text-amber-800">
+          <p className="mx-auto mb-2 w-fit max-w-full rounded-full bg-amber-100 px-3.5 py-1.5 text-center text-sm font-medium text-amber-800">
             This connection is not active. Chat unlocks after payment.
           </p>
         )}
@@ -1913,7 +2682,7 @@ export default function ThreadPage() {
             <Edit className="h-4 w-4 shrink-0 text-primary" />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-primary">Editing message</p>
-              <p className="truncate text-[13px] text-neutral-500">{editTarget.body}</p>
+              <p className="truncate text-sm text-neutral-500">{editTarget.body}</p>
             </div>
             <button
               type="button"
@@ -1931,7 +2700,7 @@ export default function ThreadPage() {
               <p className="text-xs font-bold text-primary">
                 {replyTarget.sender_id === me ? 'You' : (other?.display_name ?? 'Them')}
               </p>
-              <p className="truncate text-[13px] text-neutral-500">
+              <p className="truncate text-sm text-neutral-500">
                 {replyTarget.deleted_at ? 'Original message deleted' : quoteSnippet(replyTarget)}
               </p>
             </div>
