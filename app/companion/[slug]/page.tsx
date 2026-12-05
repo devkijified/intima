@@ -30,6 +30,7 @@ import { companionShareLink, shareLink } from '@/lib/links'
 import { StoryViewer, type Story } from '@/components/stories/StoryViewer'
 import { resolveStoryList } from '@/lib/stories/media'
 import { SubscribeCard } from '@/components/social/SubscribeCard'
+import { TopFansStrip } from '@/components/social/TopFansStrip'
 import { PrivateSnaps } from '@/components/social/PrivateSnaps'
 import { PhotoWatermark } from '@/components/media/PhotoWatermark'
 import { ProfileViewTracker } from '@/components/analytics/ProfileViewTracker'
@@ -1123,6 +1124,15 @@ export default function ModelDetailPage() {
             nothing when she has not set a price */}
         {viewerId !== provider.id && (
           <SubscribeCard providerId={provider.id} providerName={provider.displayName} />
+        )}
+
+        {/* Top fans this week (Phase 3): named, non-anonymous fans
+            of this club, ranked by the points they earned here
+            this Lagos week. */}
+        {viewerId !== null && viewerId !== provider.id && (
+          <div className="mt-4">
+            <TopFansStrip providerId={provider.id} />
+          </div>
         )}
       </div>
 

@@ -1,22 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { serviceDb } from '@/lib/supabase/service';
-import { fanProgress } from '@/lib/live/access';
+import {
+  fanProgressForPoints,
+  readFanLevelThresholds,
+} from '@/lib/live/fanLevels';
+import { weeklyTaskProgress } from '@/lib/live/weeklyTasks';
+import { lagosDateString, lagosWeekKey } from '@/lib/time/lagos';
 
 /**
  * GET /api/live/fan?hostId=
  * The caller's own fan standing with one host, for the in-room
  * Fan Club sheet: points and ladder progress from their own
  * fan_points row (read with the USER client, so RLS keeps it to
- * their row), today's three missions, and their fan club
- * standing (member since, or not a member).
+ * their row), today's three missions, their fan club standing
+ * (member since, or not a member), the club's own name and badge
+ * colour, the daily check-in streak, and this week's three
+ * rotating weekly tasks (Phase 3, items 3.1, 3.2, 3.5).
  *
- * Mission state lives in the row's daily_missions jsonb, keyed
- * '<kind>_YYYY-MM-DD' in UTC, the same keys awardFanPoints and
- * the webhook write: 'watch' counts points (1 per full 2 minutes
- * watched, so 10 minutes is 5 points), 'comments' counts comment
- * points, and 'heart_me' is the stamp the gift route writes when
- * the fan sends a Heart Me.
+ * The ladder follows the shared club rule: thresholds come from
+ * platform_settings, and membership alone no longer sets the
+ * level. Mission state lives in the row's daily_missions jsonb,
+ * keyed '<kind>_YYYY-MM-DD' in UTC, the same keys awardFanPoints
+ * and the webhook write: 'watch' counts points (1 per full 2
+ * minutes watched, so 10 minutes is 5 points), 'comments' counts
+ * comment points, and 'heart_me' is the stamp the gift route
+ * writes when the fan sends a Heart Me.
  */
 
 const WATCH_MISSION_POINTS = 5; // 10 minutes at 1 point per 2 minutes
@@ -42,8 +51,8 @@ export async function GET(req: NextRequest) {
       .maybeSingle();
 
     // Membership is read with the service client after auth: the
-    // effective rule matches /api/subscriptions (active, or
-    // cancelled with the paid period still running).
+    // effective rule matches /api/subscriptions (active, grace,
+    // or cancelled with the paid period still running).
     const service = serviceDb();
     const { data: subs } = await service
       .from('subscriptions')
@@ -56,6 +65,7 @@ export async function GET(req: NextRequest) {
     const effective = (subs ?? []).filter(
       (s: { status: string; current_period_end: string }) =>
         s.status === 'active' ||
+        s.status === 'grace' ||
         (s.status === 'cancelled' &&
           new Date(s.current_period_end).getTime() > nowMs)
     );
@@ -77,7 +87,38 @@ export async function GET(req: NextRequest) {
     const watchPoints = countFor('watch');
     const comments = countFor('comments');
 
-    const progress = fanProgress(points, isMember);
+    const thresholds = await readFanLevelThresholds(service);
+    const progress = fanProgressForPoints(points, thresholds);
+
+    // Club identity, streak, and weekly tasks (Phase 3). All
+    // best-effort reads beside the core standing: a failure in
+    // any of them leaves the rest of the sheet intact.
+    const [{ data: clubProfile }, { data: streakRow }, weekly] =
+      await Promise.all([
+        service
+          .from('profiles')
+          .select('club_name, club_badge_color')
+          .eq('id', hostId)
+          .maybeSingle(),
+        service
+          .from('fan_streaks')
+          .select('current_streak, longest_streak, last_checkin_date, freeze_used_week')
+          .eq('host_id', hostId)
+          .eq('user_id', user.id)
+          .maybeSingle(),
+        weeklyTaskProgress(service, hostId, user.id, missions),
+      ]);
+    const todayLagos = lagosDateString();
+    const streak = {
+      current:
+        (streakRow?.current_streak as number | undefined) ?? 0,
+      longest:
+        (streakRow?.longest_streak as number | undefined) ?? 0,
+      checkedInToday:
+        (streakRow?.last_checkin_date as string | null) === todayLagos,
+      freezeAvailable:
+        (streakRow?.freeze_used_week as string | null) !== lagosWeekKey(),
+    };
 
     return NextResponse.json({
       points,
@@ -97,6 +138,13 @@ export async function GET(req: NextRequest) {
         comment: { countToday: comments, done: comments >= 1 },
       },
       member: { isMember, since: memberSince },
+      club: {
+        name: (clubProfile?.club_name as string | null) ?? null,
+        badgeColor:
+          (clubProfile?.club_badge_color as string | null) ?? null,
+      },
+      streak,
+      weeklyTasks: weekly.tasks,
     });
   } catch (e) {
     console.error('[live/fan]', e);

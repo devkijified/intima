@@ -12,6 +12,7 @@ import GiftObjectIcon from './GiftObjectIcon'
 import { CoinPrice } from './CoinPrice'
 import { useGiftSounds } from '@/lib/live/giftSound'
 import { LIVE_COPY } from '@/lib/live/copy'
+import { HelpTip } from '@/components/ui/Tooltip'
 
 type PanelTab = 'all' | 'favs' | 'recent' | 'premium' | GiftCategoryKey
 
@@ -667,6 +668,14 @@ export function GiftPanel({
                         twinClassName="ml-0 text-white/45"
                       />
                     </button>
+                    {g.limited && (
+                      <span className="absolute left-0.5 top-0.5 z-10 flex items-center gap-0.5">
+                        <span className="rounded-full bg-gold px-1.5 py-px text-[11px] font-bold text-charcoal">
+                          {LIVE_COPY.limitedTag}
+                        </span>
+                        <HelpTip text={LIVE_COPY.limitedHint} />
+                      </span>
+                    )}
                     <button
                       onClick={() => toggleFav(g)}
                       aria-label={isFav ? `Remove ${g.name} from favourites` : `Add ${g.name} to favourites`}

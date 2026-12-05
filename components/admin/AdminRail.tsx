@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation'
 import {
   Banknote, LayoutDashboard, Users, UserCheck, Heart, Flag, Settings,
   LogOut, Radio, Mail, BookOpen, ShieldAlert, ShieldCheck, AlertTriangle, Lock,
-  Trophy, Chart, ListChecks, Gift, Home, Tag, Ticket,
+  Trophy, Chart, ListChecks, Gift, Home, Tag, Ticket, Smile,
 } from '@/lib/icons'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { createClient } from '@/lib/supabase/client'
@@ -29,6 +29,7 @@ const ADMIN_NAV = [
   { href: '/admin/board', label: 'Request board', Icon: ListChecks },
   { href: '/admin/cashouts', label: 'Cash-outs', Icon: Banknote },
   { href: '/admin/gifts', label: 'Gift store', Icon: Gift },
+  { href: '/admin/emotes', label: 'Club emotes', Icon: Smile },
   { href: '/admin/services', label: 'Services, vibes and cities', Icon: Tag },
   { href: '/admin/disputes', label: 'Fee disputes', Icon: ShieldAlert },
   { href: '/admin/tickets', label: 'Support tickets', Icon: Ticket },
@@ -59,7 +60,7 @@ async function fetchQueueCounts(): Promise<Record<string, number>> {
   }
   const len = (v: unknown) => (Array.isArray(v) ? v.length : 0)
 
-  const [verifications, reports, disputes, cashouts, snaps, perks, board, tickets] =
+  const [verifications, reports, disputes, cashouts, snaps, perks, board, tickets, emotes] =
     await Promise.all([
       supabase.from('verifications').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
       supabase.from('reports').select('*', { count: 'exact', head: true }).eq('status', 'open'),
@@ -69,6 +70,7 @@ async function fetchQueueCounts(): Promise<Record<string, number>> {
       json('/api/admin/perks'),
       json('/api/admin/board'),
       json('/api/tickets?status=open'),
+      json('/api/admin/emotes'),
     ])
 
   if (typeof verifications.count === 'number') counts['/admin/verifications'] = verifications.count
@@ -82,6 +84,7 @@ async function fetchQueueCounts(): Promise<Record<string, number>> {
       .filter((r) => (r as { status?: string }).status === 'open').length
   }
   if (tickets) counts['/admin/tickets'] = len(tickets.tickets)
+  if (emotes) counts['/admin/emotes'] = len(emotes.emotes)
   return counts
 }
 

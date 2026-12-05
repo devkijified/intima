@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { WebhookReceiver } from 'livekit-server-sdk';
 import { serviceDb } from '@/lib/supabase/service';
-import { awardFanPoints } from '@/lib/live/access';
+import { awardWatchPoints } from '@/lib/live/access';
 import {
   finalizeReplay,
   finalizeSafetyRecording,
@@ -208,16 +208,18 @@ export async function POST(req: NextRequest) {
           .from('live_sessions')
           .update({ host_last_seen: nowIso, away_since: nowIso })
           .eq('id', session.id);
-      } else if (watchSeconds >= 120) {
-        // Watch fan points: 1 point per full 2 minutes watched,
-        // capped at 30 points a day inside awardFanPoints.
+      } else {
+        // Watch fan points (Phase 3, item 3.5): minutes actually
+        // watched, from this viewer's own joined and left stamps
+        // on their live_viewers row, never from the count sync.
+        // The rate and the daily cap come from platform_settings
+        // inside awardWatchPoints.
         try {
-          await awardFanPoints(
+          await awardWatchPoints(
             service,
             session.provider_id,
             identity,
-            'watch',
-            Math.floor(watchSeconds / 120)
+            watchSeconds
           );
         } catch (e) {
           console.error('[livekit/webhook] watch points failed', e);
@@ -236,13 +238,19 @@ export async function POST(req: NextRequest) {
           .eq('id', session.id);
       }
       // Close any viewer rows still open (their participant_left
-      // may never arrive once the room is gone).
+      // may never arrive once the room is gone). Their watch time
+      // earns fan points on the same joined-to-left basis as a
+      // normal leave (item 3.5); the host's own row never earns.
       const { data: openRows } = await service
         .from('live_viewers')
-        .select('id, joined_at')
+        .select('id, user_id, joined_at')
         .eq('session_id', session.id)
         .is('left_at', null);
-      for (const row of (openRows ?? []) as { id: string; joined_at: string }[]) {
+      for (const row of (openRows ?? []) as {
+        id: string;
+        user_id: string;
+        joined_at: string;
+      }[]) {
         const watchSeconds = Math.max(
           0,
           Math.floor((now.getTime() - new Date(row.joined_at).getTime()) / 1000)
@@ -251,6 +259,18 @@ export async function POST(req: NextRequest) {
           .from('live_viewers')
           .update({ left_at: nowIso, watch_seconds: watchSeconds })
           .eq('id', row.id);
+        if (row.user_id !== session.provider_id) {
+          try {
+            await awardWatchPoints(
+              service,
+              session.provider_id,
+              row.user_id,
+              watchSeconds
+            );
+          } catch (e) {
+            console.error('[livekit/webhook] watch points on room close failed', e);
+          }
+        }
       }
       await service
         .from('live_sessions')

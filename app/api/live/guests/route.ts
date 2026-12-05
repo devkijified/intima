@@ -75,6 +75,7 @@ interface ShapedGuest {
   status: string;
   name: string;
   avatar: string | null;
+  clubLevel?: number;
 }
 
 async function loadSession(
@@ -327,7 +328,32 @@ export async function GET(req: NextRequest) {
       .in('status', ['pending', 'accepted'])
       .order('created_at', { ascending: true });
     const shaped = await shapeRows(service, (rows ?? []) as GuestRow[]);
-    body.pending = shaped.filter((r) => r.status === 'pending');
+    const pendingList = shaped.filter((r) => r.status === 'pending');
+    // Club level 8 perk (Phase 3, item 3.4): high-level club
+    // members jump the guest queue. Ordering only: the sort is
+    // stable, so everyone keeps arrival order inside their group.
+    if (pendingList.length > 1) {
+      const { data: fanRows } = await service
+        .from('fan_points')
+        .select('user_id, level')
+        .eq('host_id', session.provider_id)
+        .in(
+          'user_id',
+          pendingList.map((g) => g.userId)
+        );
+      const levels = new Map(
+        ((fanRows ?? []) as { user_id: string; level: number }[]).map(
+          (r) => [r.user_id, r.level ?? 1]
+        )
+      );
+      for (const g of pendingList) g.clubLevel = levels.get(g.userId) ?? 1;
+      pendingList.sort((a, b) => {
+        const pa = (a.clubLevel ?? 1) >= 8 ? 0 : 1;
+        const pb = (b.clubLevel ?? 1) >= 8 ? 0 : 1;
+        return pa - pb;
+      });
+    }
+    body.pending = pendingList;
     body.accepted = shaped.filter((r) => r.status === 'accepted');
   }
   return NextResponse.json(body, {

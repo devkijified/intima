@@ -55,6 +55,8 @@ export const EMAIL_TYPES = new Set<string>([
   'subscription_renewed',
   'subscription_lapsed',
   'subscription_paused',
+  'subscription_renewal_reminder',
+  'subscription_grace',
   // Verification decisions
   'verification_approved',
   'verification_rejected',

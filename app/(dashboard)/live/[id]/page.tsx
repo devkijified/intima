@@ -45,6 +45,7 @@ import { Room, RoomEvent, Track, RemoteTrack, RemoteParticipant, VideoQuality, V
 import { createClient } from '@/lib/supabase/client'
 import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
 import { LIVE_COPY } from '@/lib/live/copy'
+import { GOLD_PERK_LEVEL, type ClubEmote } from '@/lib/live/emotes'
 import { useGiftSounds } from '@/lib/live/giftSound'
 import {
   createGlowProcessor,
@@ -466,6 +467,14 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [hostId, setHostId] = useState<string | null>(null)
   const [fanIds, setFanIds] = useState<Set<string>>(new Set())
   const hostIdRef = useRef<string | null>(null)
+  // Phase 3 club state: members' club levels (gold perks),
+  // the club's approved emotes, its badge colour, and whether
+  // this viewer may use emotes.
+  const [fanLevels, setFanLevels] = useState<Record<string, number>>({})
+  const fanLevelsRef = useRef<Record<string, number>>({})
+  const [clubEmotes, setClubEmotes] = useState<ClubEmote[]>([])
+  const [clubBadgeColor, setClubBadgeColor] = useState<string | null>(null)
+  const [canUseEmotes, setCanUseEmotes] = useState(false)
 
   // Live depth: server-gated chat, pins, moderation, matches, co-hosts.
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set())
@@ -1066,6 +1075,11 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           .maybeSingle()
         tier = ((st as { level?: number } | null)?.level ?? 1)
         gold = tier >= 4
+      }
+      // Club level 5 perk (Phase 3): a high-level club member's
+      // join chip is gold too, beside the VIP ladder's own gold.
+      if (!gold && (fanLevelsRef.current[uid] ?? 0) >= GOLD_PERK_LEVEL) {
+        gold = true
       }
       const key = `${uid}-${Date.now()}`
       setJoins((prev) => [...prev.slice(-2), { key, name: p.name, avatar: p.avatar, gold, tier }])
@@ -2500,13 +2514,30 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       const [{ data: gifts }, { data: bal }] = await Promise.all([
         supabase
           .from('gift_catalog')
-          .select('id, name, emoji, coin_cost, tier, anim_tier, is_active')
+          .select('id, name, emoji, coin_cost, tier, anim_tier, is_active, available_from, available_until')
           .order('sort_order', { ascending: true }),
         supabase.from('coin_balances').select('balance').eq('user_id', user.id).maybeSingle(),
       ])
       if (!cancelled) {
         fullCatalogRef.current = (gifts ?? []) as GiftItem[]
-        setCatalog(((gifts ?? []) as GiftItem[]).filter((g) => g.is_active !== false))
+        // Catalogue windows (Phase 3, item 3.8): the panel only
+        // shows gifts inside their window; a gift with a window
+        // set carries the Limited mark. The full list stays in
+        // the ref so events for out-of-window gifts still resolve.
+        const nowMs = Date.now()
+        setCatalog(
+          ((gifts ?? []) as GiftItem[])
+            .filter((g) => g.is_active !== false)
+            .filter((g) => {
+              const from = g.available_from ? new Date(g.available_from).getTime() : null
+              const until = g.available_until ? new Date(g.available_until).getTime() : null
+              return (from === null || from <= nowMs) && (until === null || until > nowMs)
+            })
+            .map((g) => ({
+              ...g,
+              limited: Boolean(g.available_from || g.available_until),
+            }))
+        )
         setBalance(bal?.balance ?? 0)
       }
 
@@ -2605,8 +2636,39 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         if (live && Array.isArray(j.subscriberIds)) {
           setFanIds(new Set(j.subscriberIds as string[]))
         }
+        if (live && j.fanLevels && typeof j.fanLevels === 'object') {
+          fanLevelsRef.current = j.fanLevels as Record<string, number>
+          setFanLevels(j.fanLevels as Record<string, number>)
+        }
       } catch {
         /* badges are best effort */
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [hostId])
+
+  // Club emotes and badge colour for this room's club (Phase 3),
+  // fetched with the same host-known trigger. Approved emotes
+  // only ever come back for chat; the viewer's own standing
+  // decides whether the images render or the locked chips show.
+  useEffect(() => {
+    if (!hostId) return
+    let live = true
+    ;(async () => {
+      try {
+        const res = await fetch(
+          `/api/clubs/emotes?hostId=${encodeURIComponent(hostId)}`
+        )
+        if (!res.ok) return
+        const j = await res.json()
+        if (!live) return
+        if (Array.isArray(j.emotes)) setClubEmotes(j.emotes as ClubEmote[])
+        setClubBadgeColor((j.club?.badgeColor as string | null) ?? null)
+        setCanUseEmotes(Boolean(j.viewer?.canUse))
+      } catch {
+        /* emotes are best effort */
       }
     })()
     return () => {
@@ -6185,6 +6247,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         fanIds={fanIds}
         canModerate={canModerate}
         onModTarget={(m) => setModTarget(m)}
+        emotes={clubEmotes}
+        canUseEmotes={canUseEmotes}
+        badgeColor={clubBadgeColor}
+        onJoinClub={() => setFanClubOpen(true)}
       />
 
       {/* Gate notice: leak scan, blocked word, mute, or slow mode */}
@@ -6520,6 +6586,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 isFan={m.senderId ? fanIds.has(m.senderId) : false}
                 canModerate={canModerate}
                 onModTarget={(msg) => setModTarget(msg)}
+                emotes={clubEmotes}
+                canUseEmotes={canUseEmotes}
+                badgeColor={clubBadgeColor}
+                onJoinClub={() => setFanClubOpen(true)}
                 variant="plain"
               />
             ))}

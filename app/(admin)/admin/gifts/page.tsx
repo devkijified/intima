@@ -21,10 +21,22 @@ const ANIM_LABEL: Record<string, string> = {
 type StatusFilter = 'all' | 'active' | 'inactive'
 type GiftSort = 'price-asc' | 'price-desc' | 'name'
 
+/** ISO timestamp to a datetime-local input value, in local time. */
+function toLocalInput(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export default function AdminGiftsPage() {
   const [rows, setRows] = useState<GiftRow[] | null>(null)
   const [error, setError] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [windowDrafts, setWindowDrafts] = useState<
+    Record<string, { from: string; until: string }>
+  >({})
   const [busyId, setBusyId] = useState<string | null>(null)
   const [savedId, setSavedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -46,7 +58,15 @@ export default function AdminGiftsPage() {
     load()
   }, [])
 
-  const save = async (row: GiftRow, patch: { coin_cost?: number; is_active?: boolean }) => {
+  const save = async (
+    row: GiftRow,
+    patch: {
+      coin_cost?: number
+      is_active?: boolean
+      available_from?: string | null
+      available_until?: string | null
+    }
+  ) => {
     setBusyId(row.id)
     setSavedId(null)
     const res = await fetch('/api/admin/gifts', {
@@ -62,6 +82,11 @@ export default function AdminGiftsPage() {
     }
     setError('')
     setRows((prev) => (prev ?? []).map((r) => (r.id === row.id ? { ...r, ...data.gift } : r)))
+    setWindowDrafts((d) => {
+      const next = { ...d }
+      delete next[row.id]
+      return next
+    })
     setSavedId(row.id)
   }
 
@@ -216,6 +241,74 @@ export default function AdminGiftsPage() {
                 >
                   {row.is_active ? 'In store' : 'Hidden'}
                 </button>
+                <div className="flex basis-full flex-wrap items-end gap-2 border-t border-neutral-100 pt-3">
+                  <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
+                    Available from
+                    <input
+                      type="datetime-local"
+                      aria-label={`Available from for ${row.name}`}
+                      value={
+                        windowDrafts[row.id]?.from ?? toLocalInput(row.available_from)
+                      }
+                      onChange={(e) =>
+                        setWindowDrafts((d) => ({
+                          ...d,
+                          [row.id]: {
+                            from: e.target.value,
+                            until:
+                              d[row.id]?.until ?? toLocalInput(row.available_until),
+                          },
+                        }))
+                      }
+                      className="rounded-lg border border-neutral-300 px-2.5 py-2 text-sm text-charcoal outline-none focus:border-primary"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
+                    Available until
+                    <input
+                      type="datetime-local"
+                      aria-label={`Available until for ${row.name}`}
+                      value={
+                        windowDrafts[row.id]?.until ?? toLocalInput(row.available_until)
+                      }
+                      onChange={(e) =>
+                        setWindowDrafts((d) => ({
+                          ...d,
+                          [row.id]: {
+                            from:
+                              d[row.id]?.from ?? toLocalInput(row.available_from),
+                            until: e.target.value,
+                          },
+                        }))
+                      }
+                      className="rounded-lg border border-neutral-300 px-2.5 py-2 text-sm text-charcoal outline-none focus:border-primary"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busyId === row.id || !windowDrafts[row.id]}
+                    onClick={() => {
+                      const w = windowDrafts[row.id]
+                      if (!w) return
+                      save(row, {
+                        available_from: w.from
+                          ? new Date(w.from).toISOString()
+                          : null,
+                        available_until: w.until
+                          ? new Date(w.until).toISOString()
+                          : null,
+                      })
+                    }}
+                    className="rounded-full bg-primary px-3.5 py-2 text-xs font-bold text-white transition disabled:bg-neutral-200 disabled:text-neutral-400"
+                  >
+                    Save window
+                  </button>
+                  <span className="text-xs text-neutral-400">
+                    {row.available_from || row.available_until
+                      ? 'Limited window set. Clear both dates and save to remove it.'
+                      : 'No window: always available.'}
+                  </span>
+                </div>
               </div>
             )
           })}

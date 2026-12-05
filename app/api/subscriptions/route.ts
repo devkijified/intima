@@ -4,6 +4,7 @@ import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
 import { getSnapStanding, snapBlockCopy } from '@/lib/snaps/rules';
 import { requireAdult, ageRequiredResponse } from '@/lib/auth/adult';
+import { enqueueEarningRetry } from '@/lib/subscriptions/earnings';
 
 /**
  * Fan club subscriptions.
@@ -18,8 +19,9 @@ import { requireAdult, ageRequiredResponse } from '@/lib/auth/adult';
  *      'subscription_platform_cut_pct' and is never hardcoded; 50 is
  *      only the fallback when the settings row is missing.
  *
- * A subscription is effective while status is 'active', or while it
- * is 'cancelled' with current_period_end still in the future
+ * A subscription is effective while status is 'active', while it
+ * is in its renewal 'grace' window (Phase 3), or while it is
+ * 'cancelled' with current_period_end still in the future
  * (perks run to the end of the paid period).
  */
 
@@ -35,10 +37,15 @@ interface SubRow {
   status: string;
   current_period_end: string;
   created_at: string;
+  auto_renew?: boolean | null;
+  grace_started_at?: string | null;
 }
 
 function isEffective(row: SubRow, now: Date): boolean {
   if (row.status === 'active') return true;
+  // Grace (Phase 3, item 3.6): a failed renewal inside its 3 day
+  // window. Access continues until the cron lapses the row.
+  if (row.status === 'grace') return true;
   if (row.status === 'cancelled') {
     return new Date(row.current_period_end).getTime() > now.getTime();
   }
@@ -75,7 +82,7 @@ export async function GET(req: NextRequest) {
     const svc = service();
     const { data: provider } = await svc
       .from('profiles')
-      .select('sub_price_coins')
+      .select('sub_price_coins, club_name, club_badge_color')
       .eq('id', providerId)
       .maybeSingle();
     const priceCoins =
@@ -85,7 +92,7 @@ export async function GET(req: NextRequest) {
 
     const { data: rows } = await svc
       .from('subscriptions')
-      .select('id, status, current_period_end, created_at')
+      .select('id, status, current_period_end, created_at, auto_renew, grace_started_at')
       .eq('subscriber_id', user.id)
       .eq('provider_id', providerId)
       .order('created_at', { ascending: false })
@@ -95,10 +102,16 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       priceCoins,
+      club: {
+        name: (provider?.club_name as string | null) ?? null,
+        badgeColor: (provider?.club_badge_color as string | null) ?? null,
+      },
       subscription: effective
         ? {
             status: 'active',
             cancelled: effective.status === 'cancelled',
+            grace: effective.status === 'grace',
+            autoRenew: effective.auto_renew !== false,
             current_period_end: effective.current_period_end,
           }
         : null,
@@ -230,7 +243,15 @@ export async function POST(req: NextRequest) {
       if (creditErr) {
         // credit_coins is idempotent on (kind, ref), so a retry can
         // settle this later. The fan has paid and keeps access.
+        // Queue the idempotent retry job (item 3.6).
         console.error('[subscriptions POST] provider credit failed', creditErr);
+        await enqueueEarningRetry(svc, {
+          userId: providerId,
+          amount: share,
+          kind: 'subscription_earning',
+          ref: sub.id,
+          error: creditErr.message,
+        }).catch((e) => console.error('[subscriptions POST] retry queue failed', e));
       }
     }
 

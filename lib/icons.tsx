@@ -34,6 +34,7 @@ import {
   ExportSquare as SaxExportSquare,
   ArrowForward as SaxArrowForward,
   Flag as SaxFlag,
+  Flash as SaxFlash,
   GalleryExport as SaxGalleryExport,
   Gift as SaxGift,
   Cup as SaxCup,
@@ -176,6 +177,7 @@ export const LayoutGrid = wrap(SaxGrid3)
 export const Grid = wrap(SaxGrid3)
 export const Info = wrap(SaxInfoCircle)
 export const Gift = wrap(SaxGift)
+export const Flash = wrap(SaxFlash)
 export const Trophy = wrap(SaxCup)
 export const Flag = wrap(SaxFlag)
 export const Bell = wrap(SaxNotification)

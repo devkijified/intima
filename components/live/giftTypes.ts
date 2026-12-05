@@ -14,6 +14,11 @@ export interface GiftCatalogItem {
   tier: GiftTier
   anim_tier: GiftAnimTier
   is_active?: boolean
+  /** Catalogue window (Phase 3, migration 114). */
+  available_from?: string | null
+  available_until?: string | null
+  /** Set by the room page when the gift sits inside a window. */
+  limited?: boolean
 }
 
 /** One gift event as the FX engine consumes it (built from a

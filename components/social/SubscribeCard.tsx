@@ -5,11 +5,20 @@ import Link from 'next/link';
 import { showToast } from '@/lib/toast';
 import { coinsWithNgn } from '@/lib/utils/helpers';
 import { HelpTip } from '@/components/ui/Tooltip';
+import { CLUB_COPY } from '@/lib/content/copy';
+import { clubBadgeColor } from '@/lib/content/club';
 
 interface SubState {
   status: string;
   cancelled: boolean;
   current_period_end: string;
+  autoRenew?: boolean;
+  grace?: boolean;
+}
+
+interface ClubState {
+  name: string | null;
+  badgeColor: string | null;
 }
 
 interface SubscribeCardProps {
@@ -34,6 +43,7 @@ function fmtDate(iso: string): string {
 export function SubscribeCard({ providerId, providerName }: SubscribeCardProps) {
   const [loading, setLoading] = useState(true);
   const [priceCoins, setPriceCoins] = useState<number | null>(null);
+  const [club, setClub] = useState<ClubState>({ name: null, badgeColor: null });
   const [sub, setSub] = useState<SubState | null>(null);
   const [busy, setBusy] = useState(false);
   const [needCoins, setNeedCoins] = useState(false);
@@ -47,6 +57,12 @@ export function SubscribeCard({ providerId, providerName }: SubscribeCardProps) 
       if (!res.ok) return;
       const j = await res.json();
       setPriceCoins(typeof j.priceCoins === 'number' ? j.priceCoins : null);
+      if (j.club) {
+        setClub({
+          name: (j.club.name as string | null) ?? null,
+          badgeColor: (j.club.badgeColor as string | null) ?? null,
+        });
+      }
       setSub(j.subscription ?? null);
     } catch {
       /* fan club card is best effort */
@@ -104,6 +120,8 @@ export function SubscribeCard({ providerId, providerName }: SubscribeCardProps) 
         setSub({
           status: 'active',
           cancelled: false,
+          autoRenew: true,
+          grace: false,
           current_period_end: j.subscription.current_period_end,
         });
         window.dispatchEvent(new CustomEvent('intima:subscription-changed'));
@@ -139,10 +157,44 @@ export function SubscribeCard({ providerId, providerName }: SubscribeCardProps) 
     }
   };
 
+  const toggleAutoRenew = async () => {
+    if (busy || !sub) return;
+    const next = !(sub.autoRenew !== false);
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch('/api/subscriptions/auto-renew', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider_id: providerId, auto_renew: next }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setError(j.error || 'Could not save that. Please try again.');
+        return;
+      }
+      setSub((prev) => (prev ? { ...prev, autoRenew: next } : prev));
+      window.dispatchEvent(new CustomEvent('intima:subscription-changed'));
+    } catch {
+      setError('Could not save that. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const palette = club.badgeColor ? clubBadgeColor(club.badgeColor) : null;
+
   return (
     <div className="card-luxe mt-4 p-4">
-      <p className="flex items-center gap-1 text-[13px] font-bold uppercase tracking-[0.1em] text-neutral-400">
-        Fan club
+      <p className="flex items-center gap-1.5 text-[13px] font-bold uppercase tracking-[0.1em] text-neutral-400">
+        {palette && (
+          <span
+            className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+            style={{ backgroundColor: palette.hex }}
+            aria-hidden
+          />
+        )}
+        {club.name ?? 'Fan club'}
         <HelpTip text="Membership renews every month in coins (1 coin = ₦10), taken from your coin balance. If you cancel, you keep full access until the month you paid for ends." />
       </p>
       {sub ? (
@@ -150,9 +202,47 @@ export function SubscribeCard({ providerId, providerName }: SubscribeCardProps) 
           <p className="mt-2 text-sm text-charcoal">
             You are in the fan club until {fmtDate(sub.current_period_end)}
           </p>
-          {!sub.cancelled && (
+          {sub.grace && (
+            <p className="mt-1 text-sm font-semibold text-primary">
+              {CLUB_COPY.graceNote(priceCoins)}{' '}
+              <Link href="/coins" className="underline">
+                Top up your coins
+              </Link>
+            </p>
+          )}
+          {!sub.cancelled && !sub.grace && (
             <p className="mt-1 text-xs text-neutral-500">
               Renews at {coinsWithNgn(priceCoins)} a month unless you cancel.
+            </p>
+          )}
+          {!sub.cancelled && (
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <span className="flex items-center gap-1 text-sm font-semibold text-charcoal">
+                {CLUB_COPY.autoRenew}
+                <HelpTip text={CLUB_COPY.autoRenewHint} />
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={sub.autoRenew !== false}
+                aria-label={CLUB_COPY.autoRenew}
+                onClick={toggleAutoRenew}
+                disabled={busy}
+                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+                  sub.autoRenew !== false ? 'bg-primary' : 'bg-neutral-300'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                    sub.autoRenew !== false ? 'left-[22px]' : 'left-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+          {!sub.cancelled && sub.autoRenew === false && (
+            <p className="mt-1 text-xs text-neutral-500">
+              {CLUB_COPY.autoRenewOffNote}
             </p>
           )}
           {sub.cancelled ? (

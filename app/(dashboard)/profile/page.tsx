@@ -38,6 +38,9 @@ import { HelpSheet } from '@/components/safety/HelpSheet'
 import { ngnForCoins } from '@/lib/utils/helpers'
 import { HelpTip } from '@/components/ui/Tooltip'
 import { MeetupsCard } from '@/components/meetups/MeetupsCard'
+import { ClubEmotesManager } from '@/components/social/ClubEmotesManager'
+import { CLUB_COPY } from '@/lib/content/copy'
+import { CLUB_BADGE_COLORS } from '@/lib/content/club'
 import { TrustedContactsCard } from '@/components/meetups/TrustedContactsCard'
 import { PageHeader } from '@/app/(dashboard)/_components/PageHeader'
 
@@ -85,6 +88,8 @@ interface ProviderForm {
   isAvailable: boolean
   intakeQuestions: string[]
   subPriceCoins: string
+  clubName: string
+  clubBadgeColor: string
 }
 
 const EMPTY_FORM: ProviderForm = {
@@ -106,6 +111,8 @@ const EMPTY_FORM: ProviderForm = {
   isAvailable: true,
   intakeQuestions: ['', '', ''],
   subPriceCoins: '',
+  clubName: '',
+  clubBadgeColor: 'gold',
 }
 
 function parseRate(v: string): number | null {
@@ -132,6 +139,10 @@ export default function ProfilePage() {
   const [role, setRole] = useState<string>('client')
   const [userId, setUserId] = useState<string | null>(null)
   const [form, setForm] = useState<ProviderForm>(EMPTY_FORM)
+  const [clubInitial, setClubInitial] = useState<{ name: string; color: string }>({
+    name: '',
+    color: 'gold',
+  })
   // The photos as loaded, so a save can tell whether the primary
   // photo changed (a verified companion then owes an identity
   // recheck; see /api/profile/photo-changed).
@@ -181,7 +192,7 @@ export default function ProfilePage() {
       const { data: profile } = await supabase
         .from('profiles')
         .select(
-          'role, display_name, avatar_url, username, rate_short_time_ngn, rate_overnight_ngn, rate_weekend_ngn, services, vibes, spec_complexion, spec_body_type, spec_height, spec_tags, languages, rates_negotiable, gallery_urls, gender, bio, intake_questions, sub_price_coins'
+          'role, display_name, avatar_url, username, rate_short_time_ngn, rate_overnight_ngn, rate_weekend_ngn, services, vibes, spec_complexion, spec_body_type, spec_height, spec_tags, languages, rates_negotiable, gallery_urls, gender, bio, intake_questions, sub_price_coins, club_name, club_badge_color'
         )
         .eq('id', user.id)
         .maybeSingle()
@@ -226,6 +237,12 @@ export default function ProfilePage() {
                 : '') ?? ''
           ),
           subPriceCoins: (profile as any)?.sub_price_coins?.toString() ?? '',
+          clubName: (profile as any)?.club_name ?? '',
+          clubBadgeColor: (profile as any)?.club_badge_color ?? 'gold',
+        })
+        setClubInitial({
+          name: (profile as any)?.club_name ?? '',
+          color: (profile as any)?.club_badge_color ?? 'gold',
         })
         setInitialPhotos({
           avatar: profile?.avatar_url ?? '',
@@ -428,6 +445,29 @@ export default function ProfilePage() {
         { onConflict: 'provider_id' }
       )
       if (prErr) throw prErr
+
+      // Club name and badge colour save through their own scanned
+      // route (Phase 3): the name runs through the leak scan on
+      // the server, so a refusal comes back as a plain error here.
+      if (
+        form.clubName.trim() !== clubInitial.name ||
+        form.clubBadgeColor !== clubInitial.color
+      ) {
+        const clubRes = await fetch('/api/clubs/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            club_name: form.clubName,
+            badge_color: form.clubBadgeColor,
+          }),
+        })
+        if (!clubRes.ok) {
+          const j = await clubRes.json().catch(() => ({}))
+          setError(j.error || 'Could not save your club name. Please try again.')
+          return
+        }
+        setClubInitial({ name: form.clubName.trim(), color: form.clubBadgeColor })
+      }
 
       // A new primary photo on a verified profile asks for a quick
       // identity recheck. The server decides whether she is
@@ -778,6 +818,49 @@ export default function ProfilePage() {
                 )}
               </p>
             </div>
+            <div className="mt-5">
+              <label className={`${labelCls} flex items-center gap-1`}>
+                {CLUB_COPY.clubNameLabel}
+                <HelpTip text={CLUB_COPY.clubNameHint} />
+              </label>
+              <input
+                className={inputCls}
+                value={form.clubName}
+                onChange={(e) => setForm({ ...form, clubName: e.target.value })}
+                placeholder={CLUB_COPY.clubNamePlaceholder}
+                maxLength={24}
+              />
+            </div>
+            <div className="mt-4">
+              <p className={`${labelCls} flex items-center gap-1`}>
+                {CLUB_COPY.clubColourLabel}
+                <HelpTip text={CLUB_COPY.clubColourHint} />
+              </p>
+              <div className="mt-1.5 flex flex-wrap gap-2">
+                {CLUB_BADGE_COLORS.map((c) => {
+                  const active = form.clubBadgeColor === c.key
+                  return (
+                    <button
+                      key={c.key}
+                      type="button"
+                      onClick={() => setForm({ ...form, clubBadgeColor: c.key })}
+                      aria-pressed={active}
+                      className={`inline-flex min-h-[44px] items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-medium transition-all active:scale-95 ${
+                        active ? 'border-charcoal ring-2 ring-charcoal/60' : 'border-cream-dark'
+                      }`}
+                    >
+                      <span
+                        className="inline-block h-3.5 w-3.5 rounded-full"
+                        style={{ backgroundColor: c.hex }}
+                        aria-hidden
+                      />
+                      {c.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            <ClubEmotesManager />
           </div>
 
           {/* ---- Services ---- */}

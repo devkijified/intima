@@ -5,8 +5,11 @@ import { createClient as createServiceClient } from '@supabase/supabase-js';
 /**
  * GET /api/subscriptions/subscribers?provider_id=
  * The user ids with an effective subscription to that provider:
- * status 'active', or 'cancelled' with current_period_end still in
- * the future. Used to render fan badges in live chat and threads.
+ * status 'active', in renewal 'grace' (Phase 3), or 'cancelled'
+ * with current_period_end still in the future. Used to render
+ * fan badges in live chat and threads. The response also carries
+ * each member's club level from fan_points, computed by the
+ * shared club rule, for the level 5 gold perks.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -28,19 +31,34 @@ export async function GET(req: NextRequest) {
       .from('subscriptions')
       .select('subscriber_id, status, current_period_end')
       .eq('provider_id', providerId)
-      .in('status', ['active', 'cancelled']);
+      .in('status', ['active', 'cancelled', 'grace']);
 
     const now = Date.now();
     const ids = new Set<string>();
     for (const r of rows ?? []) {
       if (
         r.status === 'active' ||
+        r.status === 'grace' ||
         (r.status === 'cancelled' && new Date(r.current_period_end).getTime() > now)
       ) {
         ids.add(r.subscriber_id as string);
       }
     }
-    return NextResponse.json({ subscriberIds: [...ids] });
+
+    // Club levels for the members, from fan_points (the shared
+    // club rule writes the level column on every award).
+    const fanLevels: Record<string, number> = {};
+    if (ids.size > 0) {
+      const { data: fanRows } = await svc
+        .from('fan_points')
+        .select('user_id, level')
+        .eq('host_id', providerId)
+        .in('user_id', [...ids]);
+      for (const r of (fanRows ?? []) as { user_id: string; level: number }[]) {
+        fanLevels[r.user_id] = r.level ?? 1;
+      }
+    }
+    return NextResponse.json({ subscriberIds: [...ids], fanLevels });
   } catch (e) {
     console.error('[subscriptions/subscribers]', e);
     return NextResponse.json({ error: 'Could not load subscribers' }, { status: 500 });

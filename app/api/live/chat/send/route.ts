@@ -10,6 +10,11 @@ import {
   resolveSenderDisplay,
 } from '@/lib/live/access';
 import { publishToRoom, roomNameFor } from '@/lib/live/server';
+import {
+  EMOTE_UNLOCK_LEVEL,
+  emoteTokensIn,
+  getApprovedEmotes,
+} from '@/lib/live/emotes';
 
 /**
  * POST /api/live/chat/send
@@ -158,6 +163,39 @@ export async function POST(req: NextRequest) {
           { error: 'That message contains a blocked word for this stream.' },
           { status: 400 }
         );
+      }
+    }
+
+    // Club emotes (Phase 3, item 3.3): a :name: token that names
+    // an approved emote of this club is a member perk from club
+    // level 3. Host, cohost, and moderators may always use them;
+    // anyone else needs an effective subscription and the level.
+    // Tokens that name no approved emote stay plain text.
+    {
+      const emotes = await getApprovedEmotes(service, session.provider_id);
+      if (emotes.length > 0 && emoteTokensIn(text, emotes).length > 0) {
+        const staff =
+          access.isHost || access.isCohost || access.isModerator;
+        if (!staff) {
+          let allowed = false;
+          if (access.isSubscriber) {
+            const { data: fanRow } = await service
+              .from('fan_points')
+              .select('level')
+              .eq('host_id', session.provider_id)
+              .eq('user_id', user.id)
+              .maybeSingle();
+            allowed =
+              ((fanRow?.level as number | undefined) ?? 1) >=
+              EMOTE_UNLOCK_LEVEL;
+          }
+          if (!allowed) {
+            return NextResponse.json(
+              { error: LIVE_COPY.emoteLockedSend },
+              { status: 403 }
+            );
+          }
+        }
       }
     }
 

@@ -66,4 +66,27 @@ export const LIVE_COPY = {
   ageRequired: 'Confirm you are 18 or over to watch live.',
   ageUnder18: 'You must be 18 or over to watch live.',
   ageBadDate: 'That date of birth does not look right. Check it and try again.',
+  // Club emotes (Phase 3, item 3.3): members at club level 3 and
+  // up can send them; everyone else sees them locked.
+  emotes: 'Emotes',
+  emoteLockedHint:
+    'Club emotes are for fan club members at level 3 and up with this Companion. Join the club and earn levels to use them.',
+  emoteJoin: 'Join the fan club',
+  emoteLockedSend:
+    'That emote is for fan club members at level 3 and up with this Companion.',
+  // Fan streaks and weekly tasks (Phase 3, item 3.5).
+  checkIn: 'Check in',
+  checkedIn: 'Checked in today',
+  streakDays: (n: number) => (n === 1 ? '1 day streak' : `${n} day streak`),
+  streakHint:
+    'Check in every day to grow your streak with this club. You get one streak freeze each week, which covers one missed day.',
+  freezeUsed: 'Your streak freeze covered a missed day this week.',
+  weeklyTasks: 'This week',
+  claim: 'Claim',
+  claimed: 'Claimed',
+  taskDone: 'Done',
+  // Limited gift window (Phase 3, item 3.8).
+  limitedTag: 'Limited',
+  limitedHint:
+    'This gift is only in the store for a short time. When its window closes, it leaves the panel until it is scheduled again.',
 } as const;

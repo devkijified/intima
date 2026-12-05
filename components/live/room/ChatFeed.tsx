@@ -1,9 +1,12 @@
 'use client'
 
-import { useRef, useState } from 'react'
-import { Crown } from '@/lib/icons'
+import { useRef, useState, type ReactNode } from 'react'
+import { Crown, Lock } from '@/lib/icons'
 import { FanBadge } from '@/components/social/FanBadge'
 import { VipBadge, vipTierName } from '@/components/live/VipBadge'
+import { LIVE_COPY } from '@/lib/live/copy'
+import { clubBadgeColor } from '@/lib/content/club'
+import { emoteTokensIn, type ClubEmote } from '@/lib/live/emotes'
 
 export { vipTierName }
 
@@ -56,18 +59,75 @@ interface ChatFeedRowProps {
   canModerate: boolean
   onModTarget: (m: ChatFeedMessage) => void
   variant?: 'bubble' | 'plain'
+  /** Approved club emotes for this room's club (Phase 3). */
+  emotes?: ClubEmote[]
+  /** Whether the viewer may see emote images (member perk). */
+  canUseEmotes?: boolean
+  /** The club's badge colour key, when the Companion picked one. */
+  badgeColor?: string | null
+  /** Opens the fan club sheet: the locked emote join path. */
+  onJoinClub?: () => void
 }
 
-export function ChatFeedRow({ m, hostId, isFan, canModerate, onModTarget, variant = 'bubble' }: ChatFeedRowProps) {
+export function ChatFeedRow({ m, hostId, isFan, canModerate, onModTarget, variant = 'bubble', emotes, canUseEmotes, badgeColor, onJoinClub }: ChatFeedRowProps) {
+  const palette = badgeColor ? clubBadgeColor(badgeColor) : null
+  // Club emotes (Phase 3, item 3.3): an approved :name: renders
+  // as its image for members; everyone else sees the locked
+  // chip with the join path. Level 5 members also get the gold
+  // name highlight (item 3.4).
+  const renderBody = (body: string): ReactNode => {
+    if (!emotes || emotes.length === 0) return body
+    if (emoteTokensIn(body, emotes).length === 0) return body
+    const byName = new Map(emotes.map((e) => [e.name.toLowerCase(), e]))
+    const parts: ReactNode[] = []
+    let last = 0
+    let key = 0
+    for (const match of body.matchAll(/:([a-zA-Z0-9_]{2,16}):/g)) {
+      const emote = byName.get(match[1].toLowerCase())
+      if (!emote || match.index === undefined) continue
+      if (match.index > last) parts.push(body.slice(last, match.index))
+      if (canUseEmotes) {
+        parts.push(
+          <img
+            key={key++}
+            src={emote.imageUrl}
+            alt={`:${emote.name}:`}
+            title={`:${emote.name}:`}
+            className="mx-0.5 inline-block h-6 w-6 align-middle"
+            draggable={false}
+          />
+        )
+      } else {
+        parts.push(
+          <button
+            key={key++}
+            type="button"
+            onClick={onJoinClub}
+            title={LIVE_COPY.emoteLockedHint}
+            className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-white/15 px-1.5 py-px align-middle text-[11px] font-semibold text-white/85"
+          >
+            <Lock className="h-3 w-3" aria-hidden />
+            :{emote.name}:
+          </button>
+        )
+      }
+      last = match.index + match[0].length
+    }
+    if (last < body.length) parts.push(body.slice(last))
+    return parts
+  }
   const line = (
     <p className="pointer-events-auto text-sm leading-snug text-white">
       <VipBadge level={m.vipTier} className="mr-1" />
       {typeof m.level === 'number' && (
-        <span className="mr-1 rounded-full bg-gold px-1.5 py-px align-middle text-[11px] font-bold text-charcoal">
+        <span
+          className={`mr-1 rounded-full px-1.5 py-px align-middle text-[11px] font-bold ${palette ? '' : 'bg-gold text-charcoal'}`}
+          style={palette ? { backgroundColor: palette.hex, color: palette.text } : undefined}
+        >
           FAN {m.level}
         </span>
       )}
-      {isFan && <FanBadge className="mr-1" />}
+      {isFan && <FanBadge className="mr-1" color={badgeColor} />}
       {m.senderId && hostId && m.senderId === hostId && (
         <span className="mr-1 rounded-full bg-red-600 px-1.5 py-px align-middle text-[11px] font-bold uppercase tracking-wide text-white">
           Host
@@ -82,13 +142,13 @@ export function ChatFeedRow({ m, hostId, isFan, canModerate, onModTarget, varian
         type="button"
         disabled={!canModerate || m.mine}
         onClick={() => onModTarget(m)}
-        className={`font-semibold ${m.mine || isFan ? 'text-gold' : variant === 'plain' ? 'text-white/70' : 'text-white/85'} ${
+        className={`font-semibold ${m.mine || isFan || (m.level ?? 0) >= 5 ? 'text-gold' : variant === 'plain' ? 'text-white/70' : 'text-white/85'} ${
           canModerate && !m.mine ? 'underline decoration-dotted' : ''
         }`}
       >
         {m.name}:{' '}
       </button>
-      <span className="text-white/95">{m.body}</span>
+      <span className="text-white/95">{renderBody(m.body)}</span>
     </p>
   )
   if (variant === 'plain') return line
@@ -112,9 +172,13 @@ interface ChatFeedProps {
   fanIds: Set<string>
   canModerate: boolean
   onModTarget: (m: ChatFeedMessage) => void
+  emotes?: ClubEmote[]
+  canUseEmotes?: boolean
+  badgeColor?: string | null
+  onJoinClub?: () => void
 }
 
-export function ChatFeed({ messages, joins, hostId, fanIds, canModerate, onModTarget }: ChatFeedProps) {
+export function ChatFeed({ messages, joins, hostId, fanIds, canModerate, onModTarget, emotes, canUseEmotes, badgeColor, onJoinClub }: ChatFeedProps) {
   const [held, setHeld] = useState(false)
   const frozenRef = useRef<ChatFeedMessage[] | null>(null)
   const windowed = held && frozenRef.current ? frozenRef.current : messages.slice(-5)
@@ -180,6 +244,10 @@ export function ChatFeed({ messages, joins, hostId, fanIds, canModerate, onModTa
               isFan={m.senderId ? fanIds.has(m.senderId) : false}
               canModerate={canModerate}
               onModTarget={onModTarget}
+              emotes={emotes}
+              canUseEmotes={canUseEmotes}
+              badgeColor={badgeColor}
+              onJoinClub={onJoinClub}
             />
           </div>
         ))}

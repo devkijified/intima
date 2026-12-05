@@ -4,6 +4,15 @@ import {
   type ModPerm,
   type ModPerms,
 } from '@/lib/live/modPerms';
+import {
+  clubLevelForPoints,
+  fanProgressForPoints,
+  readFanLevelThresholds,
+  readFanPointSettings,
+  FAN_LEVEL_THRESHOLDS_DEFAULT,
+  type FanProgress,
+} from '@/lib/live/fanLevels';
+import { lagosWeekKey } from '@/lib/time/lagos';
 
 export { ALL_MOD_PERMS, normalizeModPerms, parseModPerms } from '@/lib/live/modPerms';
 export type { ModPerm, ModPerms } from '@/lib/live/modPerms';
@@ -181,8 +190,10 @@ export interface LiveAccess {
 
 /**
  * Effective fan club subscription: same rule as /api/subscriptions
- * and the token route, 'active', or 'cancelled' with the paid
- * period still running.
+ * and the token route, 'active', 'grace' (a failed renewal inside
+ * its 3 day grace window, Phase 3 item 3.6: access continues
+ * until the grace lapses), or 'cancelled' with the paid period
+ * still running.
  */
 export async function hasEffectiveSubscription(
   service: ServiceClient,
@@ -200,6 +211,7 @@ export async function hasEffectiveSubscription(
   return (subs ?? []).some(
     (s: { status: string; current_period_end: string }) =>
       s.status === 'active' ||
+      s.status === 'grace' ||
       (s.status === 'cancelled' &&
         new Date(s.current_period_end).getTime() > nowMs)
   );
@@ -356,65 +368,37 @@ export async function hasModPerm(
 }
 
 /**
- * Fan level ladder, identical to send_live_gift in migration 093:
- * the level is how many thresholds the points reach, and an
- * effective subscriber is floored at level 10.
+ * Club level ladder (Phase 3, item 3.1): the shared rule lives in
+ * lib/live/fanLevels. The level is how many thresholds from
+ * platform_settings the points reach; membership alone no longer
+ * floors anyone at the top. These two wrappers stay so existing
+ * imports keep working; new code should import from fanLevels.
  */
-const FAN_LEVEL_THRESHOLDS = [
-  0, 100, 500, 2000, 5000, 15000, 40000, 100000, 250000, 500000,
-];
-
-export function fanLevelForPoints(points: number, isSubscriber: boolean): number {
-  let level = 0;
-  for (const t of FAN_LEVEL_THRESHOLDS) {
-    if (points >= t) level += 1;
-  }
-  if (isSubscriber) level = Math.max(level, 10);
-  return Math.max(level, 1);
+export function fanLevelForPoints(
+  points: number,
+  thresholds: number[] = FAN_LEVEL_THRESHOLDS_DEFAULT
+): number {
+  return clubLevelForPoints(points, thresholds);
 }
 
-/**
- * Where a fan stands on the ladder: the level, the points floor
- * the level started at, and the next threshold (null at the top
- * of the ladder, or when the subscriber floor already puts the
- * fan at level 10). Mirrors fanLevelForPoints exactly.
- */
 export function fanProgress(
   points: number,
-  isSubscriber: boolean
-): {
-  level: number;
-  floor: number;
-  nextAt: number | null;
-  toNext: number | null;
-} {
-  const level = fanLevelForPoints(points, isSubscriber);
-  const floor = FAN_LEVEL_THRESHOLDS[level - 1] ?? 0;
-  const nextAt =
-    level < FAN_LEVEL_THRESHOLDS.length
-      ? FAN_LEVEL_THRESHOLDS[level]
-      : null;
-  return {
-    level,
-    floor,
-    nextAt,
-    toNext: nextAt === null ? null : Math.max(0, nextAt - points),
-  };
+  thresholds: number[] = FAN_LEVEL_THRESHOLDS_DEFAULT
+): FanProgress {
+  return fanProgressForPoints(points, thresholds);
 }
 
-export type FanPointKind = 'comments' | 'watch';
-
-/** Daily caps: 20 comment points and 30 watch points per day. */
-const FAN_DAILY_CAPS: Record<FanPointKind, number> = {
-  comments: 20,
-  watch: 30,
-};
+export type FanPointKind = 'comments' | 'watch' | 'checkin' | 'weekly';
 
 /**
- * Award fan points with a per-day cap tracked in the row's
- * daily_missions jsonb under '<kind>_YYYY-MM-DD' (the count of
- * points of that kind already awarded that day). Points and level
- * are updated on the fan_points row for (host, fan).
+ * Award fan points with a cap tracked in the row's daily_missions
+ * jsonb. Daily kinds count under '<kind>_YYYY-MM-DD' (the points
+ * of that kind already awarded that day); the weekly kind counts
+ * under 'weekly_<lagos monday>' against the weekly cap. Every cap
+ * and value comes from platform_settings through
+ * readFanPointSettings (item 3.5). Points and level are updated
+ * on the fan_points row for (host, fan), the level by the shared
+ * club rule with thresholds from platform_settings.
  */
 export async function awardFanPoints(
   service: ServiceClient,
@@ -423,8 +407,19 @@ export async function awardFanPoints(
   kind: FanPointKind,
   rawPoints: number
 ): Promise<{ awarded: number; points: number; level: number }> {
+  const settings = await readFanPointSettings(service);
   const today = new Date().toISOString().slice(0, 10);
-  const missionKey = `${kind}_${today}`;
+  const isWeekly = kind === 'weekly';
+  const missionKey = isWeekly
+    ? `weekly_${lagosWeekKey()}`
+    : `${kind}_${today}`;
+  const cap = isWeekly
+    ? settings.weeklyPointsCap
+    : kind === 'comments'
+      ? settings.commentDailyCap
+      : kind === 'watch'
+        ? settings.watchDailyCap
+        : settings.checkinPoints;
 
   const { data: row } = await service
     .from('fan_points')
@@ -435,15 +430,15 @@ export async function awardFanPoints(
 
   const missions =
     (row?.daily_missions as Record<string, unknown> | null) ?? {};
-  const alreadyToday =
+  const alreadyCounted =
     typeof missions[missionKey] === 'number'
       ? (missions[missionKey] as number)
       : 0;
-  const room = Math.max(0, FAN_DAILY_CAPS[kind] - alreadyToday);
+  const room = Math.max(0, cap - alreadyCounted);
   const awarded = Math.max(0, Math.min(Math.floor(rawPoints), room));
   const points = (row?.points ?? 0) + awarded;
-  const isSubscriber = await hasEffectiveSubscription(service, userId, hostId);
-  const level = fanLevelForPoints(points, isSubscriber);
+  const thresholds = await readFanLevelThresholds(service);
+  const level = clubLevelForPoints(points, thresholds);
 
   const { error } = await service.from('fan_points').upsert(
     {
@@ -451,13 +446,35 @@ export async function awardFanPoints(
       user_id: userId,
       points,
       level,
-      daily_missions: { ...missions, [missionKey]: alreadyToday + awarded },
+      daily_missions: { ...missions, [missionKey]: alreadyCounted + awarded },
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'host_id,user_id' }
   );
   if (error) throw error;
   return { awarded, points, level };
+}
+
+/**
+ * Watch-time fan points (item 3.5, owner adjustment): computed
+ * from the LiveKit webhook's participant_joined and
+ * participant_left events for the room, never from the
+ * viewer-count sync. One point per full watchSecondsPerPoint
+ * seconds actually watched (settings), under the daily watch
+ * cap inside awardFanPoints. Returns the points awarded.
+ */
+export async function awardWatchPoints(
+  service: ServiceClient,
+  hostId: string,
+  userId: string,
+  watchSeconds: number
+): Promise<number> {
+  if (userId === hostId) return 0;
+  const settings = await readFanPointSettings(service);
+  const raw = Math.floor(watchSeconds / settings.watchSecondsPerPoint);
+  if (raw < 1) return 0;
+  const { awarded } = await awardFanPoints(service, hostId, userId, 'watch', raw);
+  return awarded;
 }
 
 /**
@@ -553,8 +570,7 @@ export async function resolveSenderDisplay(
     avatar: p?.avatar_url ?? null,
     tier: (stats.data?.level as number | undefined) ?? 1,
     fanLevel:
-      (fanRow.data?.level as number | undefined) ??
-      (fan ? 10 : 1),
+      (fanRow.data?.level as number | undefined) ?? 1,
     fan,
   };
 }

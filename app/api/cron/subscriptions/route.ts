@@ -2,225 +2,335 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withCronRun } from '@/lib/cron/runs';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
-import { getSnapStanding, type SnapStanding } from '@/lib/snaps/rules';
+import { getSnapStanding, snapBlockCopy } from '@/lib/snaps/rules';
+import { CLUB_COPY } from '@/lib/content/copy';
+import { coinsWithNgn } from '@/lib/utils/helpers';
+import {
+  enqueueEarningRetry,
+  processEarningRetries,
+} from '@/lib/subscriptions/earnings';
 
 /**
- * GET /api/cron/subscriptions
- * Fan club renewals. Every active subscription whose paid period has
- * ended is charged again in coins for the next 30 days:
+ * Fan club renewal sweep (Phase 3, item 3.6, extends the system
+ * from migration 041). Daily, bearer CRON_SECRET.
  *
- * 1. spend_coins on the subscriber, kind 'subscription_charge', with
- *    ref = subscription id + ':' + the new period end date
- *    (yyyy-mm-dd). The marker makes each period's charge traceable.
- * 2. On success the period rolls forward from the old period end
- *    (not from now, so a late run never shortens a paid period) and
- *    the provider is credited her share via credit_coins, kind
- *    'subscription_earning', same marker as ref. credit_coins is
- *    idempotent on (kind, ref), so a retried run never pays twice.
- * 3. On insufficient balance the subscription lapses and the fan is
- *    notified that they can resubscribe anytime.
- *
- * Fans Only stage 2: before any charge, the companion's current
- * standing is checked with the same rules the subscribe gate uses
- * (getSnapStanding from lib/snaps/rules). If the companion no longer
- * passes, for example the gallery has gone stale or dropped below
- * the content bar, no charge is taken. The subscription is marked
- * 'cancelled', the same not-renewing state a fan lands in when they
- * cancel, so access runs to the end of the paid period and then
- * ends. The fan is notified, and the companion is notified once per
- * run that renewals paused and posting new approved content
- * restarts them.
- *
- * Cancelled subscriptions are never selected here: cancelling keeps
- * perks until current_period_end and then simply ends.
- *
- * Auth: callers send `Authorization: Bearer <CRON_SECRET>`, same as
- * the other cron routes.
+ * Order of work:
+ *   0. Settle any pending earning retry jobs first.
+ *   1. Reminders: subscriptions with Auto renew on whose paid
+ *      period ends within 3 days get one reminder per period,
+ *      with the amount, its naira twin, and a Cancel link.
+ *   2. Due renewals (status 'active' or 'grace', period ended):
+ *      - Auto renew off: the subscription ends ('cancelled')
+ *        with one notice. Access already ran to the period end.
+ *      - Companion under a standing restriction: the renewal is
+ *        paused ('cancelled'), the member is never charged.
+ *      - Charge ok: the period rolls forward 30 days from the
+ *        old end, the Companion is credited her share (or an
+ *        idempotent retry job is queued when the credit fails),
+ *        grace state clears, both sides are told.
+ *      - Insufficient balance on an 'active' row: the row enters
+ *        'grace' for 3 days and access continues. Later daily
+ *        runs retry the charge (about 24 and 48 hours later on
+ *        this cadence).
+ *      - Insufficient balance on a 'grace' row whose grace is 3
+ *        days old or more: the row lapses and the member is told.
  */
-async function handleGET(req: NextRequest) {
-  const auth = req.headers.get('authorization');
-  if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
 
-  const svc = createServiceClient(
+function service() {
+  return createServiceClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!
   );
+}
 
-  // Platform cut from platform_settings, never hardcoded; 50 is only
-  // the fallback when the settings row is missing.
-  const { data: settings } = await svc
+type Svc = ReturnType<typeof service>;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const GRACE_MS = 3 * DAY_MS;
+const REMINDER_WINDOW_MS = 3 * DAY_MS;
+
+interface DueRow {
+  id: string;
+  subscriber_id: string;
+  provider_id: string;
+  price_coins: number;
+  status: string;
+  auto_renew: boolean | null;
+  current_period_end: string;
+  grace_started_at: string | null;
+  grace_retry_count: number | null;
+  renewal_reminded_at: string | null;
+}
+
+const DUE_SELECT =
+  'id, subscriber_id, provider_id, price_coins, status, auto_renew, current_period_end, grace_started_at, grace_retry_count, renewal_reminded_at';
+
+async function getCutPct(svc: Svc): Promise<number> {
+  const { data } = await svc
     .from('platform_settings')
     .select('value')
     .eq('key', 'subscription_platform_cut_pct')
     .maybeSingle();
-  const rawCut = settings?.value as unknown;
-  const parsedCut =
-    typeof rawCut === 'number'
-      ? rawCut
-      : typeof rawCut === 'string'
-        ? Number(rawCut)
-        : NaN;
-  const cutPct =
-    Number.isFinite(parsedCut) && parsedCut >= 0 && parsedCut <= 100
-      ? parsedCut
-      : 50;
+  const v = data?.value;
+  return typeof v === 'number' && v >= 0 && v <= 100 ? v : 50;
+}
 
-  const nowIso = new Date().toISOString();
-  const { data: due } = await svc
+async function clubNameFor(svc: Svc, providerId: string): Promise<string> {
+  const { data } = await svc
+    .from('profiles')
+    .select('club_name, display_name')
+    .eq('id', providerId)
+    .maybeSingle();
+  return (
+    (data?.club_name as string | null) ||
+    (data?.display_name as string | null) ||
+    'fan club'
+  );
+}
+
+async function handleGET(req: NextRequest) {
+  const expected = process.env.CRON_SECRET;
+  const provided = req.headers.get('authorization');
+  if (!expected || provided !== `Bearer ${expected}`) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const svc = service();
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  // 0. Earning retry jobs from earlier settlement failures.
+  const retries = await processEarningRetries(svc).catch((e) => {
+    console.error('[cron/subscriptions] retry pass failed', e);
+    return { settled: 0, failed: 0 };
+  });
+
+  // 1. Renewal reminders, 3 days out, once per period.
+  let reminded = 0;
+  {
+    const windowEnd = new Date(now.getTime() + REMINDER_WINDOW_MS);
+    const { data: soon } = await svc
+      .from('subscriptions')
+      .select(DUE_SELECT)
+      .eq('status', 'active')
+      .eq('auto_renew', true)
+      .gt('current_period_end', nowIso)
+      .lte('current_period_end', windowEnd.toISOString())
+      .limit(200);
+    for (const sub of (soon ?? []) as DueRow[]) {
+      const periodEnd = new Date(sub.current_period_end);
+      const remindedAt = sub.renewal_reminded_at
+        ? new Date(sub.renewal_reminded_at).getTime()
+        : 0;
+      // Once per period: a reminder counts for this period only
+      // when it was sent inside this period's window.
+      if (remindedAt >= periodEnd.getTime() - REMINDER_WINDOW_MS) continue;
+      const clubName = await clubNameFor(svc, sub.provider_id);
+      const dateLabel = periodEnd.toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'long',
+        timeZone: 'Africa/Lagos',
+      });
+      await notifyUsers({
+        userIds: [sub.subscriber_id],
+        type: 'subscription_renewal_reminder',
+        title: CLUB_COPY.renewalReminderTitle,
+        body: CLUB_COPY.renewalReminderBody(clubName, sub.price_coins, dateLabel),
+        link: `/companion/${sub.provider_id}`,
+      }).catch(() => {});
+      await svc
+        .from('subscriptions')
+        .update({ renewal_reminded_at: nowIso })
+        .eq('id', sub.id);
+      reminded += 1;
+    }
+  }
+
+  // 2. Due renewals.
+  const { data: due, error } = await svc
     .from('subscriptions')
-    .select('id, subscriber_id, provider_id, price_coins, current_period_end')
-    .eq('status', 'active')
+    .select(DUE_SELECT)
+    .in('status', ['active', 'grace'])
     .lte('current_period_end', nowIso)
-    .order('current_period_end', { ascending: true });
+    .order('current_period_end', { ascending: true })
+    .limit(200);
+  if (error) {
+    console.error('[cron/subscriptions] due query failed', error);
+    return NextResponse.json({ error: 'Renewal sweep failed' }, { status: 500 });
+  }
 
   let renewed = 0;
   let lapsed = 0;
+  let graced = 0;
+  let ended = 0;
   let paused = 0;
+  let skipped = 0;
+  const cutPct = await getCutPct(svc);
 
-  // Stage 2 state for this run: standing is cached per companion so
-  // a companion with many fans due is only evaluated once, and the
-  // companion renewal-paused notice also goes out once per run.
-  const standingByProvider = new Map<string, SnapStanding>();
-  const companionNotified = new Set<string>();
+  for (const sub of (due ?? []) as DueRow[]) {
+    const inGrace = sub.status === 'grace';
+    const graceStartMs = sub.grace_started_at
+      ? new Date(sub.grace_started_at).getTime()
+      : 0;
+    const clubName = await clubNameFor(svc, sub.provider_id);
 
-  for (const sub of due ?? []) {
-    const oldEnd = sub.current_period_end as string;
-    const newEnd = new Date(
-      new Date(oldEnd).getTime() + 30 * 24 * 3600 * 1000
-    );
-    const marker = `${sub.id}:${newEnd.toISOString().slice(0, 10)}`;
-
-    // Stage 2 gate: before charging, re-check the companion against
-    // the same Fans Only rules that gate new subscriptions. If the
-    // check itself errors, fall through and charge as before: a
-    // transient read failure should never end a subscription.
-    let standing: SnapStanding | null =
-      standingByProvider.get(sub.provider_id as string) ?? null;
-    if (!standing) {
-      try {
-        standing = await getSnapStanding(svc, sub.provider_id as string);
-        standingByProvider.set(sub.provider_id as string, standing);
-      } catch (e) {
-        console.error('[cron/subscriptions] standing check failed', sub.id, e);
-      }
-    }
-
-    if (standing && !standing.canEarn) {
-      // No charge. Mark the subscription cancelled, the same
-      // not-renewing state a fan lands in when they cancel, guarded
-      // like every other write in this sweep. Access runs to the
-      // end of the paid period (current_period_end) and then ends.
-      const { data: updated } = await svc
-        .from('subscriptions')
-        .update({ status: 'cancelled', updated_at: new Date().toISOString() })
-        .eq('id', sub.id)
-        .eq('status', 'active')
-        .eq('current_period_end', oldEnd)
-        .select('id')
-        .maybeSingle();
-      if (!updated) continue;
-
-      const isStale = standing.blockedBy === 'stale';
+    // Auto renew off: the paid period has ended, so the
+    // subscription ends here. No charge, no grace.
+    if (sub.auto_renew === false) {
+      await svc.from('subscriptions').update({ status: 'cancelled' }).eq('id', sub.id);
       await notifyUsers({
-        userIds: [sub.subscriber_id as string],
-        type: 'subscription_paused',
-        title: 'Fan club subscription ended',
-        body: isStale
-          ? 'Your fan club subscription was not renewed because the companion has not posted new approved content recently. No coins were charged. You can join again from their profile once fresh content lands.'
-          : 'Your fan club subscription was not renewed because this fan club is not open for renewals right now. No coins were charged. You can join again from their profile when it reopens.',
+        userIds: [sub.subscriber_id],
+        type: 'subscription_lapsed',
+        title: CLUB_COPY.autoRenewOffTitle,
+        body: CLUB_COPY.autoRenewOffBody(clubName),
+        link: `/companion/${sub.provider_id}`,
       }).catch(() => {});
-
-      if (!companionNotified.has(sub.provider_id as string)) {
-        companionNotified.add(sub.provider_id as string);
-        await notifyUsers({
-          userIds: [sub.provider_id as string],
-          type: 'subscription_paused',
-          title: 'Fan club renewals paused',
-          body: isStale
-            ? 'Renewals for your fan club have paused because your Fans Only gallery has not had new approved content recently. Post new content and pass review to restart renewals. Fans keep the access they already paid for.'
-            : 'Renewals for your fan club have paused because the club no longer meets the Fans Only bar. Open your Fans Only checklist to see what needs fixing. Fans keep the access they already paid for.',
-        }).catch(() => {});
-      }
-      paused++;
+      ended += 1;
       continue;
     }
 
+    // Standing gate: never charge for a Companion under a
+    // restriction. The renewal is paused, not retried.
+    const standing = await getSnapStanding(svc, sub.provider_id);
+    if (!standing.canEarn) {
+      await svc.from('subscriptions').update({ status: 'cancelled' }).eq('id', sub.id);
+      await notifyUsers({
+        userIds: [sub.subscriber_id],
+        type: 'subscription_paused',
+        title: 'Your fan club renewal was paused',
+        body: snapBlockCopy(standing.blockedBy, clubName),
+        link: '/messages',
+      }).catch(() => {});
+      paused += 1;
+      continue;
+    }
+
+    const newEnd = new Date(
+      new Date(sub.current_period_end).getTime() + 30 * DAY_MS
+    );
     const { error: spendErr } = await svc.rpc('spend_coins', {
       p_user_id: sub.subscriber_id,
       p_amount: sub.price_coins,
       p_kind: 'subscription_charge',
-      p_ref: marker,
+      p_ref: `${sub.id}:${newEnd.toISOString()}`,
       p_meta: {},
     });
 
     if (spendErr) {
-      if (!String(spendErr.message).includes('insufficient_balance')) {
-        console.error('[cron/subscriptions] charge error', sub.id, spendErr);
-        continue;
+      if (/insufficient/i.test(spendErr.message)) {
+        if (!inGrace) {
+          // First failure: enter the 3 day grace window.
+          await svc
+            .from('subscriptions')
+            .update({
+              status: 'grace',
+              grace_started_at: nowIso,
+              grace_retry_count: 0,
+            })
+            .eq('id', sub.id);
+          await notifyUsers({
+            userIds: [sub.subscriber_id],
+            type: 'subscription_grace',
+            title: CLUB_COPY.graceTitle,
+            body: CLUB_COPY.graceBody(clubName, sub.price_coins),
+            link: '/coins',
+          }).catch(() => {});
+          graced += 1;
+        } else if (now.getTime() - graceStartMs >= GRACE_MS) {
+          // Grace is over: lapse the subscription.
+          await svc.from('subscriptions').update({ status: 'lapsed' }).eq('id', sub.id);
+          await notifyUsers({
+            userIds: [sub.subscriber_id],
+            type: 'subscription_lapsed',
+            title: CLUB_COPY.lapsedTitle,
+            body: CLUB_COPY.lapsedBody(clubName),
+            link: `/companion/${sub.provider_id}`,
+          }).catch(() => {});
+          lapsed += 1;
+        } else {
+          // A retry inside grace (about 24 and 48 hours on the
+          // daily cadence): count it and wait for the next run.
+          await svc
+            .from('subscriptions')
+            .update({ grace_retry_count: (sub.grace_retry_count ?? 0) + 1 })
+            .eq('id', sub.id);
+          skipped += 1;
+        }
+      } else {
+        console.error('[cron/subscriptions] spend failed', sub.id, spendErr);
+        skipped += 1;
       }
-      // Race guard: only lapse a row that is still active and still
-      // on the period we tried to charge for.
-      const { data: updated } = await svc
-        .from('subscriptions')
-        .update({ status: 'lapsed', updated_at: new Date().toISOString() })
-        .eq('id', sub.id)
-        .eq('status', 'active')
-        .eq('current_period_end', oldEnd)
-        .select('id')
-        .maybeSingle();
-      if (!updated) continue;
-      await notifyUsers({
-        userIds: [sub.subscriber_id as string],
-        type: 'subscription_lapsed',
-        title: 'Fan club subscription lapsed',
-        body: 'Your fan club renewal could not be charged because there were not enough coins. You can resubscribe anytime from her profile.',
-      }).catch(() => {});
-      lapsed++;
       continue;
     }
 
-    // Charge landed. Roll the period forward, guarded the same way so
-    // two runs never advance one subscription twice.
-    const { data: updated } = await svc
+    // Charged: roll the period forward and clear grace state.
+    const { error: updErr } = await svc
       .from('subscriptions')
       .update({
+        status: 'active',
         current_period_end: newEnd.toISOString(),
-        updated_at: new Date().toISOString(),
+        grace_started_at: null,
+        grace_retry_count: 0,
       })
-      .eq('id', sub.id)
-      .eq('status', 'active')
-      .eq('current_period_end', oldEnd)
-      .select('id')
-      .maybeSingle();
-    if (!updated) continue;
+      .eq('id', sub.id);
+    if (updErr) {
+      console.error('[cron/subscriptions] period update failed', sub.id, updErr);
+      skipped += 1;
+      continue;
+    }
 
-    const share = Math.floor(
-      ((sub.price_coins as number) * (100 - cutPct)) / 100
-    );
+    // Settle the Companion's share. A failed credit becomes an
+    // idempotent retry job keyed on the ledger (kind, ref) pair.
+    const share = Math.floor((sub.price_coins * (100 - cutPct)) / 100);
     if (share > 0) {
+      const ref = `${sub.id}:${newEnd.toISOString()}`;
       const { error: creditErr } = await svc.rpc('credit_coins', {
         p_user_id: sub.provider_id,
         p_amount: share,
         p_kind: 'subscription_earning',
-        p_ref: marker,
+        p_ref: ref,
         p_meta: {},
       });
       if (creditErr) {
         console.error('[cron/subscriptions] provider credit failed', sub.id, creditErr);
+        await enqueueEarningRetry(svc, {
+          userId: sub.provider_id,
+          amount: share,
+          kind: 'subscription_earning',
+          ref,
+          error: creditErr.message,
+        }).catch((e) => console.error('[cron/subscriptions] retry queue failed', e));
       }
     }
+
     await notifyUsers({
-      userIds: [sub.subscriber_id as string],
+      userIds: [sub.subscriber_id],
       type: 'subscription_renewed',
-      title: 'Fan club renewed',
-      body: `Your fan club subscription was renewed for ${sub.price_coins} coins. Your access continues without a break.`,
+      title: 'Your fan club renewed',
+      body: `Your membership of ${clubName} renewed for ${coinsWithNgn(sub.price_coins)}.`,
+      link: `/companion/${sub.provider_id}`,
     }).catch(() => {});
-    renewed++;
+    await notifyUsers({
+      userIds: [sub.provider_id],
+      type: 'subscription_renewed',
+      title: 'A fan club membership renewed',
+      body: `A membership of ${clubName} renewed.`,
+      link: '/models/subscribers',
+    }).catch(() => {});
+    renewed += 1;
   }
 
-  return NextResponse.json({ renewed, lapsed, paused });
+  return NextResponse.json({
+    ok: true,
+    retriesSettled: retries.settled,
+    reminded,
+    renewed,
+    graced,
+    lapsed,
+    ended,
+    paused,
+    skipped,
+  });
 }
 
 // Cron health: every run is recorded in cron_runs (migration 112).

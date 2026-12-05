@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { serviceDb } from '@/lib/supabase/service';
 import { rankGifters, sessionLeaders, type GiftTxRow } from '@/lib/live/leaders';
+import { rankingsWindowStart } from '@/lib/time/lagos';
 
 /**
  * GET /api/live/rankings
@@ -12,9 +13,13 @@ import { rankGifters, sessionLeaders, type GiftTxRow } from '@/lib/live/leaders'
  *
  * ?scope=session&sessionId=  this live's top gifters, the same
  *                            aggregation as /api/live/leaders.
- * ?scope=today               since UTC midnight.
- * ?scope=week                the last 7 days including today.
- * Today and week return two lists: gifters (top gifters for one
+ * ?scope=today               since the start of the Lagos day.
+ * ?scope=week                the last 7 Lagos days including today.
+ * ?scope=month               since the start of the Lagos month.
+ * ?scope=all                 no window: every gift on record.
+ * Day, week, and month windows anchor to Africa/Lagos (Phase 3,
+ * item 3.7), so a board rolls over at Lagos midnight, not UTC's.
+ * Windowed scopes return two lists: gifters (top gifters for one
  * host, when ?hostId= is given) and companions (the Companions
  * who received the most gift coins platform-wide, each with her
  * live session id when she is live now, for the Watch button).
@@ -36,14 +41,7 @@ interface RankedCompanion {
   liveSessionId: string | null;
 }
 
-function windowStart(scope: 'today' | 'week'): string {
-  const now = new Date();
-  const start = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
-  );
-  if (scope === 'week') start.setUTCDate(start.getUTCDate() - 6);
-  return start.toISOString();
-}
+type WindowScope = 'today' | 'week' | 'month' | 'all';
 
 export async function GET(req: NextRequest) {
   try {
@@ -69,35 +67,42 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    if (scope !== 'today' && scope !== 'week') {
+    if (
+      scope !== 'today' &&
+      scope !== 'week' &&
+      scope !== 'month' &&
+      scope !== 'all'
+    ) {
       return NextResponse.json({ error: 'Unknown scope' }, { status: 400 });
     }
-    const since = windowStart(scope);
+    const since = rankingsWindowStart(scope as WindowScope);
     const hostId = params.get('hostId');
 
     // Top gifters for one host in the window (only when a host
     // is named: the audience sheet always names the room's host).
     let gifters: Awaited<ReturnType<typeof rankGifters>> = [];
     if (hostId) {
-      const { data: txs, error } = await service
+      let giftQuery = service
         .from('gift_transactions')
         .select('sender_id, coin_cost, anonymous')
         .eq('host_id', hostId)
-        .gte('created_at', since)
         .order('created_at', { ascending: false })
         .limit(ROW_CAP);
+      if (since) giftQuery = giftQuery.gte('created_at', since);
+      const { data: txs, error } = await giftQuery;
       if (error) throw error;
       gifters = await rankGifters(service, (txs ?? []) as GiftTxRow[]);
     }
 
     // Top Companions platform-wide: gift coins received, summed
     // per host, then profiles and who is live right now.
-    const { data: hostTxs, error: hostErr } = await service
+    let hostQuery = service
       .from('gift_transactions')
       .select('host_id, coin_cost')
-      .gte('created_at', since)
       .order('created_at', { ascending: false })
       .limit(ROW_CAP);
+    if (since) hostQuery = hostQuery.gte('created_at', since);
+    const { data: hostTxs, error: hostErr } = await hostQuery;
     if (hostErr) throw hostErr;
     const hostTotals = new Map<string, number>();
     for (const t of (hostTxs ?? []) as { host_id: string; coin_cost: number }[]) {
