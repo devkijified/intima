@@ -34,6 +34,9 @@ interface ModSheetProps {
   onBlock: () => void
   onBanAll: () => void
   onToggleModerator: () => void
+  /** Pin this comment above chat (Phase 2, item 2.3). Optional:
+   *  the row renders only when a handler is given. */
+  onPin?: () => void
   onClose: () => void
 }
 
@@ -53,11 +56,13 @@ export function ModSheet({
   onBlock,
   onBanAll,
   onToggleModerator,
+  onPin,
   onClose,
 }: ModSheetProps) {
   const canDelete = isHost || perms?.delete === true
   const canMute = isHost || perms?.mute === true
   const canKick = isHost || perms?.kick === true
+  const canPin = onPin != null && (isHost || perms?.pin === true)
   return (
     <div
       className="absolute inset-0 z-30 flex items-end justify-center bg-black/60"
@@ -72,6 +77,11 @@ export function ModSheet({
           {canDelete && (
             <button onClick={onDelete} className={rowClass}>
               Delete this message
+            </button>
+          )}
+          {canPin && (
+            <button onClick={onPin} className={rowClass}>
+              Pin this comment
             </button>
           )}
           {canMute && target.senderId && (

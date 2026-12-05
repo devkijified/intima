@@ -18,6 +18,42 @@ export const LIVE_COPY = {
   banned: 'The Companion has restricted access to this live.',
   slowMode: (n: number) =>
     `Slow mode is on. Wait ${n} seconds before sending again.`,
+  // The room is past its per-second line cap and this line was
+  // sampled out (Phase 2, item 2.7c).
+  chatBusy:
+    'Chat is moving fast right now. Your message was not sent, try again in a moment.',
+  // Host upstream quality dropped and the room lowered the
+  // published quality (Phase 2, item 2.4).
+  hostWeakQuality: 'Your connection is weak, we lowered quality',
+  // Save data (Phase 2, item 2.4): audio only plus the poster,
+  // remembered per device.
+  saveData: 'Save data',
+  saveDataHint:
+    'Plays the sound only and shows the poster, so a weak connection or a small data plan still works. Video comes back when you turn this off.',
+  saveDataSuggest:
+    'Your connection looks weak. Turn on Save data to keep listening with the sound only?',
+  saveDataEnable: 'Turn on',
+  saveDataDismiss: 'Not now',
+  saveDataOnStage: 'Save data is on. You are hearing the sound only.',
+  // "Not interested" (Phase 2, item 2.2): the strong negative
+  // ranking signal, with its plain confirmation.
+  notInterested: 'Not interested',
+  notInterestedDone: 'Got it. You will see less from this Companion.',
+  // Pinned viewer comment (Phase 2, item 2.3).
+  pinThisComment: 'Pin this comment',
+  pinnedByLabel: 'Pinned comment',
+  pinnedHint:
+    'The host or a moderator pinned this comment so everyone in the room can see it.',
+  unpin: 'Unpin',
+  // Gift sounds (Phase 2, item 2.5): off by default, one toggle
+  // in the room settings and the gift panel.
+  giftSounds: 'Gift sounds',
+  giftSoundsHint:
+    'Soft sounds when gifts land on screen. Off by default, and your phone silent switch still wins.',
+  // Skin softening slider for the WebGL glow (Phase 2, item 2.6).
+  skinSoftening: 'Skin softening',
+  skinSofteningHint:
+    'Softens the picture a little. It never changes the shape of a face or body.',
   notEnoughCoins:
     'You do not have enough coins for this. Add coins to continue.',
   genericFailure: 'Something went wrong on our side. Please try again.',

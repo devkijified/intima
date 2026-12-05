@@ -5,16 +5,41 @@ import { coinsWithNgn } from '@/lib/utils/helpers'
 import { getSetting } from '@/lib/settings/platformSettings'
 import type { GiftAnimTier, GiftFxEvent } from './giftTypes'
 import GiftObjectIcon from './GiftObjectIcon'
+import { playGiftSound } from '@/lib/live/giftSound'
+import { GiftLottie, type GiftLottieKind } from './GiftLottie'
 
 export type { GiftFxEvent }
+
+/**
+ * Which authored Lottie asset (Phase 2, item 2.5) rides a
+ * takeover or a top stage gift. Takeovers: the Toy Chest bursts
+ * rays, the Golden Rose rises hearts, anything else rays. The
+ * five priciest stage gifts get sparkles or hearts. Everything
+ * else keeps the CSS show alone.
+ */
+const TOP_STAGE_LOTTIE: Record<string, GiftLottieKind> = {
+  'thrusting-dildo': 'sparkles',
+  'stroker-machine': 'sparkles',
+  dildo: 'hearts',
+  'strap-on': 'sparkles',
+  'double-dildo': 'hearts',
+}
+
+function takeoverLottie(giftId: string): GiftLottieKind {
+  return giftId === 'golden-rose' ? 'hearts' : 'rays'
+}
 
 export interface GiftFxHandle {
   push: (evt: GiftFxEvent) => void
 }
 
 /**
- * The live gift animation engine. Four tiers, emoji plus CSS only
- * (keyframes in globals.css, `giftfx-` prefix), no sound:
+ * The live gift animation engine. Four tiers, emoji plus CSS
+ * (keyframes in globals.css, `giftfx-` prefix), with two Phase 2
+ * additions (item 2.5): an optional soft sound per tier (off by
+ * default, lib/live/giftSound) and an authored Lottie layer on
+ * takeovers and the five priciest stage gifts, with this CSS
+ * show as the always-on fallback:
  *
  * FLOAT: right-side lane, emoji rises and fades; at most 6 alive.
  *   Repeat sends of the same gift by the same sender merge into one
@@ -379,6 +404,9 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
         ? tierForCoins(evt.coinCost, thresholdsRef.current)
         : evt.animTier
       const scaled = tier === evt.animTier ? evt : { ...evt, animTier: tier }
+      // The tier's soft sound, when the viewer turned gift
+      // sounds on (off by default; never blocks, never throws).
+      playGiftSound(tier)
       if (tier === 'stage') pushStage(scaled)
       else if (tier === 'takeover') pushTakeover(scaled)
       else if (tier === 'burst') pushBurst(scaled)
@@ -563,6 +591,12 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
           </div>
           <div className="absolute bottom-[19%] left-1/2 -translate-x-1/2">
             <span className="relative block" style={{ animation: 'giftfx-stage-in 0.35s ease-out both' }}>
+              {TOP_STAGE_LOTTIE[stage.evt.giftId] && (
+                <GiftLottie
+                  kind={TOP_STAGE_LOTTIE[stage.evt.giftId]}
+                  className="pointer-events-none absolute left-1/2 top-1/2 h-64 w-64 -translate-x-1/2 -translate-y-1/2"
+                />
+              )}
               <span className="absolute left-1/2 top-1/2 h-40 w-40 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gold/10 blur-2xl" />
               {stage.evt.giftId === 'egg' && (
                 <>
@@ -648,6 +682,10 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
           )}
           <div className="absolute bottom-[16%] left-1/2 -translate-x-1/2">
             <span className="relative block">
+              <GiftLottie
+                kind={takeoverLottie(take.evt.giftId)}
+                className="pointer-events-none absolute left-1/2 top-1/2 h-80 w-80 -translate-x-1/2 -translate-y-1/2"
+              />
               <span className="absolute left-1/2 top-1/2 h-52 w-52 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gold/10 blur-2xl" />
               {take.evt.giftId === 'golden-rose' && (
                 <>

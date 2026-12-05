@@ -161,7 +161,33 @@ export async function GET() {
     }
   }
 
-  return NextResponse.json({ streams: list, privateShows: shows });
+  // Participant limit warning (Phase 2, item 2.7d): the limit
+  // is a platform_settings value (migration 113 seeds it as a
+  // placeholder until the real LiveKit plan limit is checked
+  // against it, see docs/live-load-test.md). A live room at 80
+  // percent or more of it is flagged, so the monitor warns
+  // before the ceiling does.
+  let participantLimit: number | null = null;
+  const { data: limitRow } = await svc
+    .from('platform_settings')
+    .select('value')
+    .eq('key', 'live_participant_limit')
+    .maybeSingle();
+  const rawLimit = (limitRow as { value?: unknown } | null)?.value;
+  const parsedLimit =
+    typeof rawLimit === 'number' ? rawLimit : Number(rawLimit);
+  if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
+    participantLimit = Math.floor(parsedLimit);
+  }
+  for (const s of list) {
+    s.participant_limit = participantLimit;
+    s.near_limit =
+      participantLimit !== null &&
+      s.status === 'live' &&
+      Number(s.viewer_count ?? 0) >= participantLimit * 0.8;
+  }
+
+  return NextResponse.json({ streams: list, privateShows: shows, participantLimit });
 }
 
 type PatchAction = 'suspend' | 'restore' | 'feature' | 'unfeature';

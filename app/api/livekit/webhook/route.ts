@@ -76,6 +76,10 @@ async function syncViewerCount(
     .update({
       viewer_count: viewerCount,
       peak_viewers: Math.max(session.peak_viewers ?? 0, viewerCount),
+      // The count is fresh from room truth as of now (Phase 2,
+      // item 2.1): the reminders sweep only re-syncs a live
+      // session whose stamp has gone stale.
+      count_synced_at: new Date().toISOString(),
     })
     .eq('id', session.id);
 }
@@ -250,7 +254,7 @@ export async function POST(req: NextRequest) {
       }
       await service
         .from('live_sessions')
-        .update({ viewer_count: 0 })
+        .update({ viewer_count: 0, count_synced_at: nowIso })
         .eq('id', session.id);
     }
     // Every other event: acknowledged, no writes.

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { serviceDb } from '@/lib/supabase/service';
+import { decayedScore } from '@/lib/live/affinity';
 
 /**
  * GET /api/live/feed?cursor=&around=
@@ -9,8 +10,13 @@ import { serviceDb } from '@/lib/supabase/service';
  * Ranking, in order: featured or actively boosted companions
  * first (boosts is the paid placement table from migration 027;
  * a boost whose window is running counts here), then rooms in a
- * live PK match, then hosts the caller follows, then viewer
- * count, then newest. Only rooms the caller may at least look at
+ * live PK match, then the per-viewer ranking of Phase 2 (item
+ * 2.2): affinity * 0.6 + freshness * 0.2 + viewers * 0.2, with
+ * a 15 percent explore slot interleaved so new Companions get
+ * seen. Affinity is the caller's stored score for the host
+ * (live_affinity, migration 113), decayed at read with a 14 day
+ * half life; a host the caller marked "not interested" drops out
+ * of this section entirely. Only rooms the caller may at least look at
  * are listed: bans (live_bans, migration 092) and per-session
  * moderation blocks (stream_moderation action 'block') hide a
  * room entirely, while gated rooms (fans, ticket, paid) appear
@@ -90,11 +96,11 @@ export async function GET(req: NextRequest) {
 
     const [
       { data: sessionRows },
-      { data: followRows },
       { data: battleRows },
       { data: boostRows },
       { data: banRows },
       { data: modBlockRows },
+      { data: affinityRows },
     ] = await Promise.all([
       service
         .from('live_sessions')
@@ -104,10 +110,6 @@ export async function GET(req: NextRequest) {
         .eq('status', 'live')
         .order('created_at', { ascending: false })
         .limit(FETCH_CAP),
-      service
-        .from('broadcast_follows')
-        .select('provider_id')
-        .eq('follower_id', user.id),
       service
         .from('live_matches')
         .select('session_id')
@@ -127,11 +129,13 @@ export async function GET(req: NextRequest) {
         .select('session_id')
         .eq('user_id', user.id)
         .eq('action', 'block'),
+      service
+        .from('live_affinity')
+        .select('host_id, score, not_interested, updated_at')
+        .eq('viewer_id', user.id)
+        .limit(1000),
     ]);
 
-    const followedHosts = new Set(
-      (followRows ?? []).map((r: { provider_id: string }) => r.provider_id)
-    );
     const matchSessions = new Set<string>();
     for (const b of (battleRows ?? []) as { session_id: string }[]) {
       matchSessions.add(b.session_id);
@@ -160,19 +164,105 @@ export async function GET(req: NextRequest) {
         !modBlockedSessions.has(s.id)
     );
 
-    const ranked = [...visible].sort((a, b) => {
-      const tierA = a.featured || boostedHosts.has(a.provider_id) ? 0 : 1;
-      const tierB = b.featured || boostedHosts.has(b.provider_id) ? 0 : 1;
-      if (tierA !== tierB) return tierA - tierB;
-      const matchA = matchSessions.has(a.id) ? 0 : 1;
-      const matchB = matchSessions.has(b.id) ? 0 : 1;
-      if (matchA !== matchB) return matchA - matchB;
-      const followA = followedHosts.has(a.provider_id) ? 0 : 1;
-      const followB = followedHosts.has(b.provider_id) ? 0 : 1;
-      if (followA !== followB) return followA - followB;
-      if (b.viewer_count !== a.viewer_count) return b.viewer_count - a.viewer_count;
-      return b.created_at.localeCompare(a.created_at);
+    // Per-viewer ranking (Phase 2, item 2.2). Paid placement and
+    // spotlight (featured or boosted) and live matches keep their
+    // places at the front, in that order. Everything else is
+    // scored for this caller: affinity (decayed at read, half
+    // life 14 days) at 0.6, freshness at 0.2, viewers at 0.2,
+    // with a 15 percent explore slot interleaved from the newest
+    // rooms so new Companions get seen. A host the caller marked
+    // not interested drops out of the scored section.
+    const nowMs0 = Date.now();
+    const affinityByHost = new Map<
+      string,
+      { eff: number; notInterested: boolean }
+    >();
+    for (const row of (affinityRows ?? []) as {
+      host_id: string;
+      score: number;
+      not_interested: boolean;
+      updated_at: string;
+    }[]) {
+      affinityByHost.set(row.host_id, {
+        eff: decayedScore(row.score, row.updated_at, nowMs0),
+        notInterested: !!row.not_interested,
+      });
+    }
+
+    const tierOf = (s: SessionRow): number =>
+      s.featured || boostedHosts.has(s.provider_id)
+        ? 0
+        : matchSessions.has(s.id)
+          ? 1
+          : 2;
+
+    const rankScore = (s: SessionRow): number => {
+      const a = affinityByHost.get(s.provider_id);
+      const affinity = a
+        ? Math.min(Math.max(a.eff, 0), 100) / 100
+        : 0;
+      const ageMinutes = Math.max(
+        0,
+        (nowMs0 - new Date(s.created_at).getTime()) / 60_000
+      );
+      const freshness = 1 / (1 + ageMinutes / 240);
+      const viewers =
+        Math.log1p(Math.max(0, s.viewer_count)) / Math.log1p(1000);
+      return affinity * 0.6 + freshness * 0.2 + Math.min(1, viewers) * 0.2;
+    };
+
+    const priority = visible
+      .filter((s) => tierOf(s) < 2)
+      .sort((a, b) => {
+        if (tierOf(a) !== tierOf(b)) return tierOf(a) - tierOf(b);
+        if (b.viewer_count !== a.viewer_count) {
+          return b.viewer_count - a.viewer_count;
+        }
+        return b.created_at.localeCompare(a.created_at);
+      });
+
+    const scored = visible
+      .filter(
+        (s) =>
+          tierOf(s) === 2 &&
+          !affinityByHost.get(s.provider_id)?.notInterested
+      )
+      .sort(
+        (a, b) =>
+          rankScore(b) - rankScore(a) ||
+          b.created_at.localeCompare(a.created_at)
+      );
+
+    // Explore slot: roughly every seventh scored place goes to
+    // the newest rooms first, so a fresh Companion's room is seen
+    // even before she has earned any affinity with this viewer.
+    const explorePool = [...scored].sort((a, b) =>
+      b.created_at.localeCompare(a.created_at)
+    );
+    const usedIds = new Set<string>();
+    const interleaved: SessionRow[] = [];
+    let exploreIdx = 0;
+    scored.forEach((s, i) => {
+      if ((i + 1) % 7 === 0) {
+        while (
+          exploreIdx < explorePool.length &&
+          usedIds.has(explorePool[exploreIdx].id)
+        ) {
+          exploreIdx++;
+        }
+        if (exploreIdx < explorePool.length) {
+          interleaved.push(explorePool[exploreIdx]);
+          usedIds.add(explorePool[exploreIdx].id);
+          exploreIdx++;
+        }
+      }
+      if (!usedIds.has(s.id)) {
+        interleaved.push(s);
+        usedIds.add(s.id);
+      }
     });
+
+    const ranked = [...priority, ...interleaved];
 
     // The window: ?around= centres the deep-linked session a few
     // rooms in; otherwise the cursor offset rules.

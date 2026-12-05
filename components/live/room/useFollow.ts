@@ -49,6 +49,7 @@ export function useFollow(hostId: string | null, myId: string | null) {
 
   const toggleFollow = useCallback(async () => {
     if (!hostId || !myId || myId === hostId) return
+    const nowFollowing = !following
     if (following) {
       setFollowing(false)
       setFollowerCount((c) => (c === null ? c : Math.max(0, c - 1)))
@@ -64,6 +65,19 @@ export function useFollow(hostId: string | null, myId: string | null) {
         .from('broadcast_follows')
         .insert({ provider_id: hostId, follower_id: myId })
     }
+    // Ranking signal (Phase 2, item 2.2): the follow state feeds
+    // this host's affinity score for this viewer. Best effort:
+    // the daily affinity cron recomputes from broadcast_follows
+    // either way, so a missed call never sticks.
+    void fetch('/api/live/affinity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        hostId,
+        action: nowFollowing ? 'follow' : 'unfollow',
+        language: typeof navigator !== 'undefined' ? navigator.language : null,
+      }),
+    }).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hostId, myId, following])
 

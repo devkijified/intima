@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withCronRun } from '@/lib/cron/runs';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyLiveReminder, type FanoutSession } from '@/lib/live/fanout';
+import { listRoomParticipants, roomNameFor } from '@/lib/live/server';
 
 /**
  * /api/cron/live-reminders
@@ -25,6 +26,10 @@ import { notifyLiveReminder, type FanoutSession } from '@/lib/live/fanout';
  * Auth: callers send `Authorization: Bearer <CRON_SECRET>`, same
  * as the other cron routes. POST is what pg_net sends; GET is
  * accepted too so the route can be checked by hand.
+ *
+ * The same run carries the viewer count safety net (Phase 2,
+ * item 2.1): live sessions whose count_synced_at stamp is over
+ * 2 minutes old are re-synced once from listRoomParticipants.
  */
 async function run() {
   const svc = createServiceClient(
@@ -61,7 +66,48 @@ async function run() {
     summary[w.kind] = { sessions: sessions.length, sent, skipped };
   }
 
-  return NextResponse.json({ ok: true, ...summary });
+  // Viewer count safety net (Phase 2, item 2.1). The LiveKit
+  // webhook owns viewer_count and peak_viewers and stamps
+  // count_synced_at on every write. If a live session's stamp is
+  // older than 2 minutes (a webhook event was lost), sync that
+  // one session once from the room itself: count the connected
+  // participants, skipping the '#preview' shop-window identities
+  // that never count. No client ever polls for counts.
+  const staleBefore = new Date(Date.now() - 2 * 60_000).toISOString();
+  const { data: staleRows } = await svc
+    .from('live_sessions')
+    .select('id, livekit_room, peak_viewers, count_synced_at')
+    .eq('status', 'live')
+    .or(`count_synced_at.is.null,count_synced_at.lt.${staleBefore}`)
+    .limit(20);
+  let countSynced = 0;
+  for (const row of (staleRows ?? []) as {
+    id: string;
+    livekit_room: string | null;
+    peak_viewers: number | null;
+  }[]) {
+    try {
+      const participants = await listRoomParticipants(roomNameFor(row));
+      const count = participants.filter(
+        (p) => !(p.identity ?? '').includes('#preview')
+      ).length;
+      await svc
+        .from('live_sessions')
+        .update({
+          viewer_count: count,
+          peak_viewers: Math.max(row.peak_viewers ?? 0, count),
+          count_synced_at: new Date().toISOString(),
+        })
+        .eq('id', row.id);
+      countSynced++;
+    } catch (e) {
+      // A room that no longer exists (the live ended between the
+      // read and the sync) is not an error worth failing the run.
+      console.error('[cron/live-reminders] count sync failed', row.id, e);
+    }
+  }
+
+  return NextResponse.json({ ok: true, ...summary, countSynced });
 }
 
 async function authorized(req: NextRequest): Promise<boolean> {

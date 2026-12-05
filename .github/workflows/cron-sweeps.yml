@@ -26,3 +26,6 @@ jobs:
       - name: Reconcile sweep
         run: |
           curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" $APP_URL/api/cron/reconcile
+      - name: Affinity sweep
+        run: |
+          curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" $APP_URL/api/cron/affinity

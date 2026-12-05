@@ -10,6 +10,8 @@ import { createClient } from '@/lib/supabase/client'
 import type { GiftCatalogItem } from './giftTypes'
 import GiftObjectIcon from './GiftObjectIcon'
 import { CoinPrice } from './CoinPrice'
+import { useGiftSounds } from '@/lib/live/giftSound'
+import { LIVE_COPY } from '@/lib/live/copy'
 
 type PanelTab = 'all' | 'favs' | 'recent' | 'premium' | GiftCategoryKey
 
@@ -146,6 +148,9 @@ export function GiftPanel({
   /** Anonymous patron switch; starts from the saved profile
    * preference (profiles.gift_anonymous) once it loads. */
   const [anonymous, setAnonymous] = useState(false)
+  // Gift sounds (Phase 2, item 2.5): the same switch the room's
+  // Stream controls carry; one shared setting, off by default.
+  const [giftSoundsOn, setGiftSoundsOn] = useGiftSounds()
 
   const comboRef = useRef<ComboState | null>(null)
   comboRef.current = combo
@@ -738,6 +743,26 @@ export function GiftPanel({
               >
                 <span
                   className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${anonymous ? 'left-[22px]' : 'left-0.5'}`}
+                />
+              </button>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl bg-white/5 px-3.5 py-2.5 ring-1 ring-white/10">
+              <div className="min-w-0 pr-2">
+                <p className="text-sm font-semibold text-white">{LIVE_COPY.giftSounds}</p>
+                <p className="text-[11px] leading-snug text-white/50">
+                  Soft sounds when gifts land on screen.
+                </p>
+              </div>
+              <button
+                role="switch"
+                aria-checked={giftSoundsOn}
+                aria-label={LIVE_COPY.giftSounds}
+                onClick={() => setGiftSoundsOn(!giftSoundsOn)}
+                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${giftSoundsOn ? 'bg-gold' : 'bg-white/20'}`}
+              >
+                <span
+                  className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${giftSoundsOn ? 'left-[22px]' : 'left-0.5'}`}
                 />
               </button>
             </div>

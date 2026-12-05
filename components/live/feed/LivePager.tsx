@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { Crown, Eye, Lock } from '@/lib/icons'
 import { formatCompactCount } from '@/lib/utils/helpers'
+import { LIVE_COPY } from '@/lib/live/copy'
 import { CoinPrice } from '@/components/live/CoinPrice'
 import { LivePreviewVideo } from '@/components/live/LivePreviewVideo'
 import {
@@ -42,7 +43,17 @@ export interface FeedRoom {
  * viewer swipes them in. Gated rooms never preview: the token
  * rules give them no free peek.
  */
-function PosterSlide({ room, preview }: { room: FeedRoom; preview?: boolean }) {
+function PosterSlide({
+  room,
+  preview,
+  onNotInterested,
+}: {
+  room: FeedRoom
+  preview?: boolean
+  /** "Not interested" (Phase 2, item 2.2): writes the strong
+   *  negative ranking signal and drops the room from the feed. */
+  onNotInterested?: (room: FeedRoom) => void
+}) {
   return (
     <div className="absolute inset-0 bg-live-void">
       {room.poster ? (
@@ -99,6 +110,15 @@ function PosterSlide({ room, preview }: { room: FeedRoom; preview?: boolean }) {
             <Eye className="h-3 w-3" />
             {formatCompactCount(room.viewerCount)}
           </span>
+          {onNotInterested && (
+            <button
+              type="button"
+              onClick={() => onNotInterested(room)}
+              className="pointer-events-auto shrink-0 rounded-full bg-black/55 px-3 py-1.5 text-[11px] font-semibold text-white backdrop-blur-sm active:scale-95"
+            >
+              {LIVE_COPY.notInterested}
+            </button>
+          )}
         </div>
         {room.locked && (
           <p className="mt-3 flex w-fit items-center gap-1.5 rounded-full bg-black/60 px-3 py-1.5 text-sm font-semibold text-white backdrop-blur-sm">
@@ -200,6 +220,26 @@ export function LivePager({
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600)
   }, [])
+
+  // "Not interested" on a neighbour poster (Phase 2, item 2.2):
+  // store the strong negative signal, drop the room from this
+  // feed at once, and say so plainly.
+  const markNotInterested = useCallback(
+    (room: FeedRoom) => {
+      void fetch('/api/live/affinity', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hostId: room.hostId,
+          action: 'not_interested',
+          language: navigator.language,
+        }),
+      }).catch(() => {})
+      setRooms((list) => list.filter((r) => r.id !== room.id))
+      showToast(LIVE_COPY.notInterestedDone)
+    },
+    [showToast]
+  )
 
   const jumpTo = useCallback((room: FeedRoom) => {
     window.history.replaceState(null, '', `/live/${room.id}`)
@@ -411,7 +451,7 @@ export function LivePager({
               className="absolute inset-0 will-change-transform"
               style={{ transform: 'translateY(-100%)' }}
             >
-              <PosterSlide room={prevRoom} />
+              <PosterSlide room={prevRoom} onNotInterested={markNotInterested} />
             </div>
           )}
           {nextRoom && (
@@ -421,7 +461,7 @@ export function LivePager({
               className="absolute inset-0 will-change-transform"
               style={{ transform: 'translateY(100%)' }}
             >
-              <PosterSlide room={nextRoom} preview />
+              <PosterSlide room={nextRoom} preview onNotInterested={markNotInterested} />
             </div>
           )}
         </div>

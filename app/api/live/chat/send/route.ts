@@ -200,6 +200,45 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Display identity resolved on the server, before the
+    // insert now (Phase 2, item 2.7c): the room cap below needs
+    // the gifter tier and fan level to decide priority. tier is
+    // the VIP tier number from gifter_stats; level is the fan
+    // level with this host, which is what the room renders as
+    // the FAN chip; fan is the fan club badge.
+    const display = await resolveSenderDisplay(
+      service,
+      session.provider_id,
+      user.id
+    );
+
+    // Per-room outbound cap (Phase 2, item 2.7c): a room carries
+    // at most 20 chat lines per second. Host, cohost, moderator,
+    // gifter and fan lines always pass; ordinary lines above the
+    // cap are sampled, accepted with probability 20 / count, so a
+    // busy room stays readable instead of flooding every screen.
+    const { count: roomLineCount } = await service
+      .from('live_chat_log')
+      .select('id', { count: 'exact', head: true })
+      .eq('session_id', sessionId)
+      .gte('created_at', new Date(Date.now() - 1000).toISOString());
+    const linesLastSecond = roomLineCount ?? 0;
+    if (linesLastSecond >= 20) {
+      const priority =
+        access.isHost ||
+        access.isCohost ||
+        access.isModerator ||
+        access.isSubscriber ||
+        !!display.tier ||
+        display.fan != null;
+      if (!priority && Math.random() >= 20 / linesLastSecond) {
+        return NextResponse.json(
+          { error: LIVE_COPY.chatBusy },
+          { status: 429 }
+        );
+      }
+    }
+
     // Accepted: record the send. The message id is minted here so
     // the log row, the broadcast packet, and server-recorded
     // deletions all carry the same id.
@@ -212,15 +251,6 @@ export async function POST(req: NextRequest) {
     });
     if (logErr) throw logErr;
 
-    // Display identity resolved on the server. tier is the VIP
-    // tier number from gifter_stats; level is the fan level with
-    // this host, which is what the room renders as the FAN chip;
-    // fan is the fan club badge.
-    const display = await resolveSenderDisplay(
-      service,
-      session.provider_id,
-      user.id
-    );
     const packet = {
       topic: 'chat',
       id: messageId,

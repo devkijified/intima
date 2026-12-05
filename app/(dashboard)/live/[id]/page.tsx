@@ -45,6 +45,12 @@ import { Room, RoomEvent, Track, RemoteTrack, RemoteParticipant, VideoQuality, V
 import { createClient } from '@/lib/supabase/client'
 import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
 import { LIVE_COPY } from '@/lib/live/copy'
+import { useGiftSounds } from '@/lib/live/giftSound'
+import {
+  createGlowProcessor,
+  webglGlowSupported,
+  type GlowProcessor,
+} from '@/lib/live/glowShader'
 import { useLiveRoom, ReconnectLoop, noteStageGesture, soundRemembered, stageGestureSeen } from '@/lib/live/useLiveRoom'
 import { HostDock } from '@/components/live/room/HostDock'
 import { HelpSheet } from '@/components/safety/HelpSheet'
@@ -68,9 +74,26 @@ import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
 // Same simulcast ladder the host console publishes: full capture on
 // top, 360p and 180p layers under it, so a co-host publishing from
 // this page is adaptive for viewers in exactly the same way.
+// Phase 2 (item 2.4) makes the top layer explicit: 540p capture
+// capped at 1,200 kbps and 30 fps, and degradation that protects
+// the frame rate first, so a weak uplink drops sharpness before
+// it drops motion. H264 is preferred where the browser offers it,
+// since iOS decodes it in hardware.
+const HOST_PREFERS_H264 = (() => {
+  try {
+    if (typeof RTCRtpSender === 'undefined') return false
+    const caps = RTCRtpSender.getCapabilities?.('video')
+    return !!caps?.codecs?.some((c) => c.mimeType.toLowerCase() === 'video/h264')
+  } catch {
+    return false
+  }
+})()
 const CAMERA_PUBLISH_OPTIONS: TrackPublishOptions = {
   simulcast: true,
   videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
+  videoEncoding: { maxBitrate: 1_200_000, maxFramerate: 30 },
+  degradationPreference: 'maintain-framerate',
+  ...(HOST_PREFERS_H264 ? { videoCodec: 'h264' as const } : {}),
 }
 
 // Viewer quality picker. 'auto' leaves adaptive stream in charge of
@@ -84,6 +107,7 @@ const QUALITY_OPTIONS: { value: QualityChoice; label: string }[] = [
   { value: 'low', label: 'Low' },
 ]
 const QUALITY_STORAGE_KEY = 'intima_live_quality'
+const SAVE_DATA_STORAGE_KEY = 'intima_live_save_data'
 
 // Chat modes (live_sessions.chat_mode, migration 092), with the
 // plain-language line the host reads beside each one. The chat
@@ -162,6 +186,7 @@ interface Stream {
   access_mode: string
   status: string
   pinned_text: string | null
+  pinned_message: { id: string; name: string; text: string } | null
   slow_mode_seconds: number
   blocked_words: string[]
   provider: {
@@ -308,6 +333,15 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [weakConn, setWeakConn] = useState(false)
   const [connFailed, setConnFailed] = useState(false)
   const [connErrorFlash, setConnErrorFlash] = useState(false)
+  // A short plain confirmation line (for example after a "Not
+  // interested" tap), shown as a pill and gone in a few seconds.
+  const [noticeFlash, setNoticeFlash] = useState<string | null>(null)
+  const noticeTimerRef = useRef<number | null>(null)
+  const flashNotice = useCallback((text: string) => {
+    setNoticeFlash(text)
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = window.setTimeout(() => setNoticeFlash(null), 4000)
+  }, [])
   const connErrorTimerRef = useRef<number | null>(null)
   // Host presenting from this page: her published tracks, and the
   // states her dock and notices render from.
@@ -323,22 +357,23 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   // from the ?host=1 link plus the session owner). Drives the
   // screen-awake and battery helpers, which are host-only.
   const [presenting, setPresenting] = useState(false)
-  // Soft glow lighting: the camera feeds a canvas, the canvas
-  // stream is what gets published. The raw track keeps running
-  // unpublished underneath, so turning glow off is instant and
-  // flipping the camera turns glow off cleanly first.
+  // Soft glow lighting: the camera feeds a WebGL canvas (Phase
+  // 2, item 2.6: a fragment shader pass, brightness, contrast,
+  // warmth and optional skin softening; never any reshaping),
+  // and the canvas stream is what gets published. The raw track
+  // keeps running unpublished underneath, so turning glow off is
+  // instant and flipping the camera turns glow off cleanly first.
   const [glowOn, setGlowOn] = useState(false)
+  // The gate is WebGL plus captureStream now: the old 2D canvas
+  // filter test hid the control on iOS, where WebGL works fine.
   const [glowSupported] = useState(
-    () =>
-      typeof document !== 'undefined' &&
-      typeof HTMLCanvasElement !== 'undefined' &&
-      'captureStream' in HTMLCanvasElement.prototype &&
-      // iOS Safari's 2D canvas has no filter property: drawing
-      // with it is a no-op there, so the Soft glow control is
-      // hidden where it cannot work (same test as the effect).
-      typeof CanvasRenderingContext2D !== 'undefined' &&
-      'filter' in CanvasRenderingContext2D.prototype
+    () => typeof document !== 'undefined' && webglGlowSupported()
   )
+  // Skin softening, 0 to 60 percent on the slider, 0 to 0.6 in
+  // the shader. A blur mix only; shapes never change.
+  const [glowSoften, setGlowSoften] = useState(0)
+  const glowSoftenRef = useRef(0)
+  const glowProcessorRef = useRef<GlowProcessor | null>(null)
   const glowCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const glowVideoRef = useRef<HTMLVideoElement | null>(null)
   const glowRafRef = useRef(0)
@@ -436,6 +471,15 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set())
   const deletedRef = useRef<Set<string>>(new Set())
   const [pinnedText, setPinnedText] = useState<string | null>(null)
+  // A pinned viewer comment (Phase 2, item 2.3): { id, name,
+  // text } on the session row, set through the moderate route by
+  // the host or a moderator with the pin permission.
+  const [pinnedMessage, setPinnedMessage] = useState<{
+    id: string
+    name: string
+    text: string
+  } | null>(null)
+  const [pinnedMsgSeen, setPinnedMsgSeen] = useState<string | null>(null)
   const [isModerator, setIsModerator] = useState(false)
   // My own moderator permissions with this host (null while I am
   // not one): the moderation sheet shows only what they allow.
@@ -829,6 +873,9 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   })
   const qualityChoiceRef = useRef<QualityChoice>(qualityChoice)
   const hostVideoPubRef = useRef<RemoteTrackPublication | null>(null)
+  // Gift sounds (Phase 2, item 2.5): shared with the gift panel's
+  // switch through lib/live/giftSound; off by default.
+  const [giftSoundsOn, setGiftSoundsOn] = useGiftSounds()
   // Host presence for the TikTok-style away state: 'away' when the
   // host has left the room (stream row still live), 'camoff' when she
   // is present but her camera is off, null while she is on stage.
@@ -1214,6 +1261,71 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     [applyQuality]
   )
 
+  // Save data (Phase 2, item 2.4): audio only plus the poster,
+  // remembered per device. While it is on, every remote video
+  // publication is unsubscribed (the sound keeps flowing) and
+  // the stage shows the poster instead of the video. It is
+  // suggested, never switched on by itself, when this screen's
+  // connection stays poor for 10 seconds or the device asks the
+  // browser to save data (navigator.connection.saveData).
+  const [saveData, setSaveData] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false
+    try {
+      return window.localStorage.getItem(SAVE_DATA_STORAGE_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const saveDataRef = useRef(saveData)
+  const [saveDataSuggest, setSaveDataSuggest] = useState(false)
+  const poorSinceRef = useRef<number | null>(null)
+
+  const applySaveDataToRoom = useCallback((on: boolean) => {
+    const room = roomRef.current
+    if (!room) return
+    room.remoteParticipants.forEach((p) => {
+      p.videoTrackPublications.forEach((pub) => {
+        try {
+          pub.setSubscribed(!on)
+        } catch {
+          /* a publication mid-teardown needs no state */
+        }
+      })
+    })
+  }, [])
+
+  const chooseSaveData = useCallback(
+    (on: boolean) => {
+      setSaveData(on)
+      saveDataRef.current = on
+      try {
+        window.localStorage.setItem(SAVE_DATA_STORAGE_KEY, on ? '1' : '0')
+      } catch {
+        /* storage unavailable; the choice still applies to this room */
+      }
+      if (on) setSaveDataSuggest(false)
+      applySaveDataToRoom(on)
+      if (!on) applyQuality(hostVideoPubRef.current)
+    },
+    [applyQuality, applySaveDataToRoom]
+  )
+
+  // The device-level hint: a browser that already asks sites to
+  // save data gets the suggestion on arrival. Suggestion only.
+  useEffect(() => {
+    if (saveDataRef.current) return
+    try {
+      const conn = (
+        navigator as Navigator & { connection?: { saveData?: boolean } }
+      ).connection
+      if (conn?.saveData === true) setSaveDataSuggest(true)
+    } catch {
+      /* no connection API; the poor-quality path can still suggest */
+    }
+    // Runs once on mount by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // Shared chat packet handler for the viewer connection and for a
   // co-host publisher connection. Message ids travel in the packet so
   // server-recorded deletions can match them on every client.
@@ -1465,9 +1577,12 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
 
   // Likes are shared with the whole room through the server: own
   // taps float hearts locally at once and batch into one
-  // /api/live/like call per second (at most 15 taps per call). The
-  // route bumps the recorded total and broadcasts it, and the
-  // count every screen shows is that total, never a local guess.
+  // /api/live/like call every 2 seconds (at most 15 taps per
+  // call, the same window the server's token bucket allows). The
+  // route bumps the recorded total and the server coalesces the
+  // room broadcast to at most one per second; the count every
+  // screen shows is that total, never a local guess. A throttled
+  // batch keeps its taps and folds them into the next batch.
   const likePendingRef = useRef(0)
   const likeTimerRef = useRef<number | null>(null)
   const flushLikes = useCallback(() => {
@@ -1477,7 +1592,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     const n = Math.min(pending, 15)
     likePendingRef.current = pending - n
     if (likePendingRef.current > 0) {
-      likeTimerRef.current = window.setTimeout(flushLikes, 1000)
+      likeTimerRef.current = window.setTimeout(flushLikes, 2000)
     }
     void (async () => {
       try {
@@ -1487,7 +1602,14 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           body: JSON.stringify({ sessionId: id, n }),
         })
         if (res.ok) {
-          const j = (await res.json().catch(() => ({}))) as { total?: number | null }
+          const j = (await res.json().catch(() => ({}))) as { total?: number | null; throttled?: boolean }
+          if (j.throttled) {
+            likePendingRef.current += n
+            if (likeTimerRef.current === null) {
+              likeTimerRef.current = window.setTimeout(flushLikes, 2000)
+            }
+            return
+          }
           if (typeof j.total === 'number') {
             const total = j.total
             setLikes((l) => Math.max(l, total))
@@ -1503,7 +1625,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       addHearts(n)
       likePendingRef.current += n
       if (likeTimerRef.current === null) {
-        likeTimerRef.current = window.setTimeout(flushLikes, 1000)
+        likeTimerRef.current = window.setTimeout(flushLikes, 2000)
       }
     },
     [addHearts, flushLikes]
@@ -1726,6 +1848,20 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       const selfIsHost = () => !!myIdRef.current && myIdRef.current === hostIdRef.current
 
       room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
+        // Save data (item 2.4): a video track that lands while
+        // save data is on is unsubscribed again at once, so the
+        // room stays audio only plus the poster. The publication
+        // is still noted, so turning save data off restores the
+        // picture with the viewer's quality choice intact.
+        if (saveDataRef.current && track.kind === Track.Kind.Video) {
+          noteHostVideoPub(track, pub, participant?.identity)
+          try {
+            pub.setSubscribed(false)
+          } catch {
+            /* already gone */
+          }
+          return
+        }
         attachRemoteVideo(track, participant?.identity)
         noteHostVideoPub(track, pub, participant?.identity)
         if (track.kind === Track.Kind.Audio) {
@@ -1764,6 +1900,18 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       })
       room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
         updateViewers()
+        // Save data (item 2.4): a participant who joins while it
+        // is on never gets a video subscription in the first
+        // place; their audio still flows.
+        if (saveDataRef.current && participant) {
+          participant.videoTrackPublications.forEach((pub) => {
+            try {
+              pub.setSubscribed(false)
+            } catch {
+              /* already gone */
+            }
+          })
+        }
         if (participant && participant.identity === hostIdRef.current) setHostAway(null)
         if (participant) void pushJoin(participant.identity)
         syncStagePublishers(room)
@@ -1823,8 +1971,19 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         if (participant !== room.localParticipant) return
         if (quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost) {
           setWeakConn(true)
+          // Save data suggestion (item 2.4): poor for a full 10
+          // seconds suggests it. It is never switched on alone.
+          if (poorSinceRef.current === null) {
+            poorSinceRef.current = Date.now()
+          } else if (
+            Date.now() - poorSinceRef.current >= 10_000 &&
+            !saveDataRef.current
+          ) {
+            setSaveDataSuggest(true)
+          }
         } else if (quality === ConnectionQuality.Excellent || quality === ConnectionQuality.Good) {
           setWeakConn(false)
+          poorSinceRef.current = null
         }
       })
       room.on(RoomEvent.MediaDevicesError, () => {
@@ -1860,6 +2019,17 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       room.remoteParticipants.forEach((p) => {
         p.trackPublications.forEach((pub) => {
           if (pub.track) {
+            // Save data remembered on (item 2.4): video stays
+            // unsubscribed from the first frame; audio attaches.
+            if (saveDataRef.current && pub.track.kind === Track.Kind.Video) {
+              noteHostVideoPub(pub.track as RemoteTrack, pub as RemoteTrackPublication, p.identity)
+              try {
+                ;(pub as RemoteTrackPublication).setSubscribed(false)
+              } catch {
+                /* already gone */
+              }
+              return
+            }
             attachRemoteVideo(pub.track as RemoteTrack, p.identity)
             noteHostVideoPub(pub.track as RemoteTrack, pub as RemoteTrackPublication, p.identity)
             if (pub.track.kind === Track.Kind.Audio) attachAudio(pub.track as RemoteTrack)
@@ -2042,7 +2212,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
 
       const { data: session } = await supabase
         .from('live_sessions')
-        .select('id, provider_id, title, price_ngn, ticket_coins, fans_free, teaser_url, access_mode, status, pinned_text, slow_mode_seconds, blocked_words, like_count, chat_mode, guest_policy, safety_hold')
+        .select('id, provider_id, title, price_ngn, ticket_coins, fans_free, teaser_url, access_mode, status, pinned_text, pinned_message, slow_mode_seconds, blocked_words, like_count, chat_mode, guest_policy, safety_hold')
         .eq('id', id)
         .maybeSingle()
       if (cancelled) return
@@ -2062,6 +2232,10 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       myRoleRef.current = amHost ? 'host' : 'viewer'
       setPresenting(amHost)
       setPinnedText(session.pinned_text ?? null)
+      setPinnedMessage(
+        (session as { pinned_message?: { id: string; name: string; text: string } | null })
+          .pinned_message ?? null
+      )
       setLikes(Number(session.like_count ?? 0) || 0)
       setPinDraft(session.pinned_text ?? '')
       setSlowSel(session.slow_mode_seconds ?? 0)
@@ -2369,12 +2543,14 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           (payload) => {
             const row = payload.new as {
               pinned_text?: string | null
+              pinned_message?: { id: string; name: string; text: string } | null
               slow_mode_seconds?: number
               blocked_words?: string[]
               guest_policy?: string
               safety_hold?: boolean
             }
             if ('pinned_text' in row) setPinnedText(row.pinned_text ?? null)
+            if ('pinned_message' in row) setPinnedMessage(row.pinned_message ?? null)
             if (typeof row.slow_mode_seconds === 'number') setSlowSel(row.slow_mode_seconds)
             if (Array.isArray(row.blocked_words)) setBlockedDraft(row.blocked_words.join(', '))
             if (
@@ -3088,6 +3264,29 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     setModTarget(null)
   }, [callModerate, modTarget, modTargetIsMod])
 
+  // Pin this comment (Phase 2, item 2.3): the route reads the
+  // line back from the chat log by id, so the pin always carries
+  // the words that were actually sent. The session row update
+  // rides realtime back to every screen, this one included.
+  const handleModPinComment = useCallback(async () => {
+    if (!modTarget) return
+    try {
+      await callModerate({ action: 'pin_message', messageId: modTarget.id })
+    } catch {
+      /* the sheet closes either way */
+    }
+    setModTarget(null)
+  }, [callModerate, modTarget])
+
+  const handleUnpinComment = useCallback(async () => {
+    try {
+      await callModerate({ action: 'unpin_message' })
+      setPinnedMessage(null)
+    } catch {
+      /* realtime will settle it */
+    }
+  }, [callModerate])
+
   // The sheet's moderator toggle label needs the target's real
   // status, read fresh each time the sheet opens on someone.
   useEffect(() => {
@@ -3121,6 +3320,14 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
   const teardownGlowPipeline = useCallback(() => {
     if (glowRafRef.current) cancelAnimationFrame(glowRafRef.current)
     glowRafRef.current = 0
+    if (glowProcessorRef.current) {
+      try {
+        glowProcessorRef.current.dispose()
+      } catch {
+        /* already disposed */
+      }
+      glowProcessorRef.current = null
+    }
     const processed = glowTrackRef.current
     if (processed) {
       try {
@@ -3176,27 +3383,34 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
       const canvas = document.createElement('canvas')
       canvas.width = width
       canvas.height = height
-      const ctx = canvas.getContext('2d')
-      if (!ctx || typeof canvas.captureStream !== 'function') {
+      if (typeof canvas.captureStream !== 'function') {
         throw new Error('canvas capture unavailable')
       }
+      // The WebGL shader pass (lib/live/glowShader): brightness,
+      // contrast, warmth, and the softening mix. No WebGL, no
+      // glow: the control is already hidden on such phones, and
+      // this throw lands in the same plain fallback below.
+      const processor = createGlowProcessor(canvas)
+      if (!processor) throw new Error('webgl unavailable')
+      processor.setSoften(glowSoftenRef.current)
+      glowProcessorRef.current = processor
       const video = document.createElement('video')
       video.muted = true
       video.playsInline = true
       video.srcObject = new MediaStream([raw.mediaStreamTrack])
       await video.play()
-      // A gentle light lift only: a touch more brightness,
-      // contrast and warmth of colour. No reshaping, ever.
-      const draw = () => {
-        try {
-          ctx.filter = 'brightness(1.08) contrast(1.02) saturate(1.05)'
-          ctx.drawImage(video, 0, 0, width, height)
-        } catch {
-          /* a dropped frame is fine */
+      // Draw at the publish rate (about 30 frames a second):
+      // faster draws only burn battery on frames nobody sees.
+      let lastDraw = 0
+      const draw = (now: number) => {
+        if (now - lastDraw >= 33) {
+          lastDraw = now
+          processor.setSoften(glowSoftenRef.current)
+          processor.draw(video)
         }
         glowRafRef.current = requestAnimationFrame(draw)
       }
-      draw()
+      glowRafRef.current = requestAnimationFrame(draw)
       const stream = canvas.captureStream(30)
       const canvasTrack = stream.getVideoTracks()[0]
       if (!canvasTrack) throw new Error('no canvas track')
@@ -4547,17 +4761,52 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           ) : null
         }
         pinSlot={
-          pinnedText && pinSeen !== pinnedText ? (
-            <div className="flex max-w-full items-center gap-1 rounded-full bg-gold/90 py-1.5 pl-3 pr-1.5">
-              <p className="truncate text-sm font-semibold text-charcoal">Pinned: {pinnedText}</p>
-              <button
-                onClick={() => setPinSeen(pinnedText)}
-                aria-label="Hide pinned message"
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-charcoal/15 text-charcoal active:scale-95"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          (pinnedText && pinSeen !== pinnedText) ||
+          (pinnedMessage && pinnedMsgSeen !== pinnedMessage.id) ? (
+            <>
+              {pinnedText && pinSeen !== pinnedText ? (
+                <div className="flex max-w-full items-center gap-1 rounded-full bg-gold/90 py-1.5 pl-3 pr-1.5">
+                  <p className="truncate text-sm font-semibold text-charcoal">Pinned: {pinnedText}</p>
+                  <button
+                    onClick={() => setPinSeen(pinnedText)}
+                    aria-label="Hide pinned message"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-charcoal/15 text-charcoal active:scale-95"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : null}
+              {pinnedMessage && pinnedMsgSeen !== pinnedMessage.id ? (
+                <div className="pointer-events-auto flex max-w-full items-start gap-2 rounded-2xl bg-black/70 px-3 py-2 backdrop-blur-sm">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-gold">
+                      {LIVE_COPY.pinnedByLabel}
+                      <HelpTip text={LIVE_COPY.pinnedHint} />
+                    </p>
+                    <p className="text-sm leading-snug text-white">
+                      <span className="font-semibold">{pinnedMessage.name}: </span>
+                      {pinnedMessage.text}
+                    </p>
+                  </div>
+                  {isHostMe || myModPerms?.pin === true ? (
+                    <button
+                      onClick={() => void handleUnpinComment()}
+                      className="shrink-0 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white active:scale-95"
+                    >
+                      {LIVE_COPY.unpin}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setPinnedMsgSeen(pinnedMessage.id)}
+                      aria-label="Hide pinned comment"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/15 text-white active:scale-95"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ) : null}
+            </>
           ) : null
         }
       />
@@ -4585,9 +4834,43 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
             </span>
           ) : (
             <span className="rounded-full bg-black/60 px-3 py-1.5 text-sm font-medium text-white/85 backdrop-blur-sm">
-              {LIVE_COPY.weakConnection}
+              {isHostMe ? LIVE_COPY.hostWeakQuality : LIVE_COPY.weakConnection}
             </span>
           )}
+        </div>
+      )}
+
+      {/* Plain confirmation pill (for example the "Not
+          interested" acknowledgement), under the banner line. */}
+      {noticeFlash && (
+        <div className="absolute inset-x-0 top-[calc(max(env(safe-area-inset-top),12px)+164px)] z-30 flex justify-center px-4">
+          <span className="rounded-full bg-black/70 px-4 py-2 text-sm font-medium text-white backdrop-blur-sm">
+            {noticeFlash}
+          </span>
+        </div>
+      )}
+
+      {/* Save data suggestion (Phase 2, item 2.4): offered when
+          the connection has been poor for 10 seconds or the
+          device asks to save data. A suggestion only: nothing
+          changes until the viewer taps Turn on. */}
+      {saveDataSuggest && !saveData && !isHostMe && (
+        <div className="absolute inset-x-3 top-[calc(max(env(safe-area-inset-top),12px)+216px)] z-30 mx-auto max-w-md rounded-2xl border border-white/10 bg-live-surface/95 p-3 shadow-xl backdrop-blur-sm">
+          <p className="text-sm leading-relaxed text-white/80">{LIVE_COPY.saveDataSuggest}</p>
+          <div className="mt-2 flex gap-2">
+            <button
+              onClick={() => chooseSaveData(true)}
+              className="min-h-[44px] flex-1 rounded-full bg-primary py-2 text-sm font-bold text-white active:scale-95"
+            >
+              {LIVE_COPY.saveDataEnable}
+            </button>
+            <button
+              onClick={() => setSaveDataSuggest(false)}
+              className="min-h-[44px] rounded-full bg-white/10 px-4 py-2 text-sm font-semibold text-white active:scale-95"
+            >
+              {LIVE_COPY.saveDataDismiss}
+            </button>
+          </div>
         </div>
       )}
 
@@ -4804,6 +5087,31 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 <Flag className="h-4 w-4 shrink-0 text-red-300" />
                 Report this live
               </button>
+              {!isHostMe && hostId && (
+                <button
+                  onClick={() => {
+                    // "Not interested" (Phase 2, item 2.2): the
+                    // strong negative ranking signal. The feed
+                    // keeps this host out of my ranked section
+                    // until I follow her or send a gift.
+                    setMoreOpen(false)
+                    void fetch('/api/live/affinity', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        hostId,
+                        action: 'not_interested',
+                        language: navigator.language,
+                      }),
+                    }).catch(() => {})
+                    flashNotice(LIVE_COPY.notInterestedDone)
+                  }}
+                  className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 text-left text-sm font-semibold text-white"
+                >
+                  <Eye className="h-4 w-4 shrink-0" />
+                  {LIVE_COPY.notInterested}
+                </button>
+              )}
               <button
                 onClick={() => {
                   setMoreOpen(false)
@@ -5143,6 +5451,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           onBlock={handleModBlock}
           onBanAll={handleModBanAll}
           onToggleModerator={handleModToggleModerator}
+          onPin={handleModPinComment}
           onClose={() => setModTarget(null)}
         />
       )}
@@ -5188,9 +5497,100 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
                 Auto adjusts to your network strength. High, Medium and Low cap the picture quality for
                 this device.
               </p>
+              {/* Save data (Phase 2, item 2.4): audio only plus
+                  the poster, remembered per device. */}
+              <div className="mt-4 flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-1 text-sm font-semibold text-white">
+                    {LIVE_COPY.saveData}
+                    <HelpTip text={LIVE_COPY.saveDataHint} />
+                  </p>
+                  <p className="mt-0.5 text-sm text-white/55">
+                    Sound only, with the poster on screen.
+                  </p>
+                </div>
+                <button
+                  onClick={() => chooseSaveData(!saveData)}
+                  aria-pressed={saveData}
+                  aria-label={LIVE_COPY.saveData}
+                  className={`flex h-8 w-14 shrink-0 items-center rounded-full p-1 transition-colors ${
+                    saveData ? 'bg-primary' : 'bg-white/15'
+                  }`}
+                >
+                  <span
+                    className={`h-6 w-6 rounded-full bg-white transition-transform ${
+                      saveData ? 'translate-x-6' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              {/* Gift sounds (Phase 2, item 2.5): the same switch
+                  the gift panel carries; both read one setting. */}
+              <div className="mt-4 flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-1 text-sm font-semibold text-white">
+                    {LIVE_COPY.giftSounds}
+                    <HelpTip text={LIVE_COPY.giftSoundsHint} />
+                  </p>
+                  <p className="mt-0.5 text-sm text-white/55">
+                    Soft sounds when gifts land on screen.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setGiftSoundsOn(!giftSoundsOn)}
+                  aria-pressed={giftSoundsOn}
+                  aria-label={LIVE_COPY.giftSounds}
+                  className={`flex h-8 w-14 shrink-0 items-center rounded-full p-1 transition-colors ${
+                    giftSoundsOn ? 'bg-primary' : 'bg-white/15'
+                  }`}
+                >
+                  <span
+                    className={`h-6 w-6 rounded-full bg-white transition-transform ${
+                      giftSoundsOn ? 'translate-x-6' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
             {isHostMe && (
               <div className="mt-4 space-y-5">
+                {/* Soft glow: the softening strength for the
+                    WebGL glow (Phase 2, item 2.6). The on and off
+                    switch itself lives on the host dock, beside
+                    the camera controls, as it always has. */}
+                {glowSupported && (
+                  <div id="panel-sec-glow" className="scroll-mt-2">
+                    <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
+                      {LIVE_COPY.skinSoftening}
+                      <HelpTip text={LIVE_COPY.skinSofteningHint} />
+                    </p>
+                    <div className="mt-2 flex items-center gap-3">
+                      <input
+                        type="range"
+                        min={0}
+                        max={60}
+                        step={5}
+                        value={glowSoften}
+                        aria-label={LIVE_COPY.skinSoftening}
+                        onChange={(e) => {
+                          const v = Number(e.target.value)
+                          setGlowSoften(v)
+                          glowSoftenRef.current = v / 100
+                        }}
+                        className="min-h-[44px] flex-1 accent-[#AC244D]"
+                      />
+                      <span className="w-10 shrink-0 text-right text-sm font-semibold text-white">
+                        {glowSoften}%
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm text-white/55">
+                      {glowOn
+                        ? 'Applies to your glow picture right away.'
+                        : 'Turn Soft glow on beside your camera to use it.'}
+                    </p>
+                  </div>
+                )}
+
                 {/* Chat settings: who can comment, plus slow mode */}
                 <div id="panel-sec-chat" className="scroll-mt-2">
                   <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white/40">
@@ -5952,6 +6352,34 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
         }
       `}</style>
 
+      {/* Save data (Phase 2, item 2.4): while it is on, the
+          poster stands in for the video and only the sound
+          plays. Pointer events pass through, so the stage keeps
+          its tap behaviour (like, audio unlock). */}
+      {saveData && !isHostMe && (
+        <div className="pointer-events-none absolute inset-0 z-[5] bg-live-void">
+          {stream?.teaser_url || stream?.provider?.avatar_url ? (
+            <img
+              src={stream.teaser_url ?? stream?.provider?.avatar_url ?? ''}
+              alt=""
+              className="h-full w-full object-cover"
+              draggable={false}
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center bg-live-surface">
+              <span className="flex h-24 w-24 items-center justify-center rounded-full bg-primary font-display text-4xl font-bold text-white">
+                {hostName[0]?.toUpperCase() ?? 'L'}
+              </span>
+            </div>
+          )}
+          <div className="absolute inset-x-0 bottom-28 flex justify-center lg:bottom-8">
+            <span className="rounded-full bg-black/60 px-3 py-1.5 text-sm font-medium text-white/85 backdrop-blur-sm">
+              {LIVE_COPY.saveDataOnStage}
+            </span>
+          </div>
+        </div>
+      )}
+
       </StageVideo>
 
         {/* Gift bar: always visible under the stage (desktop).
@@ -6044,6 +6472,26 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
             <p className="mt-3 rounded-xl bg-gold/15 px-3 py-2 text-sm font-medium text-gold">
               Pinned: {pinnedText}
             </p>
+          )}
+          {pinnedMessage && (
+            <div className="mt-3 rounded-xl bg-white/10 px-3 py-2">
+              <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-gold">
+                {LIVE_COPY.pinnedByLabel}
+                <HelpTip text={LIVE_COPY.pinnedHint} />
+                {(isHostMe || myModPerms?.pin === true) && (
+                  <button
+                    onClick={() => void handleUnpinComment()}
+                    className="ml-auto rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-bold normal-case tracking-normal text-white active:scale-95"
+                  >
+                    {LIVE_COPY.unpin}
+                  </button>
+                )}
+              </p>
+              <p className="mt-1 text-sm leading-snug text-white">
+                <span className="font-semibold">{pinnedMessage.name}: </span>
+                {pinnedMessage.text}
+              </p>
+            </div>
           )}
         </div>
 

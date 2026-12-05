@@ -23,6 +23,11 @@ interface Stream {
   safety_hold: boolean | null
   open_reports: number | null
   live_banned: boolean | null
+  /** Participant limit warning (Phase 2, item 2.7d): stamped
+   *  by the admin live route from the live_participant_limit
+   *  setting; near_limit is true at 80 percent or more. */
+  participant_limit: number | null
+  near_limit: boolean | null
 }
 
 interface PrivateShow {
@@ -386,6 +391,15 @@ export default function AdminLivePage() {
                   )}
                   {s.status === 'live' && s.safety_hold && (
                     <span className="font-semibold text-amber-600">SAFETY HOLD: viewers paused</span>
+                  )}
+                  {s.status === 'live' && s.near_limit && (
+                    <span className="flex items-center gap-1 font-semibold text-amber-600">
+                      <ShieldAlert aria-hidden className="h-3 w-3" />
+                      Near the room limit
+                      {s.participant_limit
+                        ? ` (${formatCompactCount(s.viewer_count)} of ${formatCompactCount(s.participant_limit)})`
+                        : ''}
+                    </span>
                   )}
                   {s.live_banned && (
                     <span className="font-semibold text-red-600">BANNED FROM LIVE</span>

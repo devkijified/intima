@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
-import { DataPacket_Kind, RoomServiceClient } from 'livekit-server-sdk';
 import { LIVE_COPY } from '@/lib/live/copy';
 import { serviceDb } from '@/lib/supabase/service';
 import { ANON_PATRON_NAME, stampHeartMeMission } from '@/lib/live/access';
+import { touchAffinityAfterGift } from '@/lib/live/affinity';
+import { broadcastGiftPacket } from '@/lib/live/giftBroadcast';
 
 /** The gift id of the 1 coin fan gift (gift_catalog, migration 093). */
 const HEART_ME_GIFT_ID = 'heart-me';
@@ -188,23 +189,31 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Ranking signal (Phase 2, item 2.2): a gift refreshes the
+    // sender's affinity with this host. Best effort only, the
+    // gift has already landed and must never fail on it.
+    const hostIdForAffinity =
+      (session as { provider_id?: string } | null)?.provider_id ?? null;
+    if (hostIdForAffinity) {
+      try {
+        await touchAffinityAfterGift(serviceDb(), user.id, hostIdForAffinity);
+      } catch (e) {
+        console.error('[live/gift] affinity touch failed', e);
+      }
+    }
+
     // Broadcast the gift to the room. Server-sent data packets
     // arrive with no participant, which is how clients know the
-    // packet is authoritative.
+    // packet is authoritative. Combo packets coalesce in
+    // lib/live/giftBroadcast (at most 4 packets per second for a
+    // combo); the money rows stay one per send either way.
     let broadcast = false;
     try {
-      const lkUrl = process.env.LIVEKIT_URL ?? '';
-      const host = lkUrl.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
-      const svc = new RoomServiceClient(
-        host,
-        process.env.LIVEKIT_API_KEY!,
-        process.env.LIVEKIT_API_SECRET!
-      );
       const roomName =
         (session as { livekit_room?: string | null } | null)?.livekit_room ||
         `intima-live-${sessionId}`;
       const packet = {
-        topic: 'gift',
+        topic: 'gift' as const,
         id: result.transaction_id,
         combo: result.combo_id,
         qty: result.qty,
@@ -229,13 +238,10 @@ export async function POST(req: NextRequest) {
         // bar moves with the gift that scored, no polling.
         match: result.match ?? null,
       };
-      await svc.sendData(
-        roomName,
-        new TextEncoder().encode(JSON.stringify(packet)),
-        DataPacket_Kind.RELIABLE,
-        { topic: 'gift' }
-      );
-      broadcast = true;
+      broadcast = await broadcastGiftPacket(roomName, packet);
+      // A combo packet folded into a pending flush still counts
+      // as broadcast: the flush carries it within 250ms.
+      if (!broadcast && result.combo_id) broadcast = true;
     } catch (e) {
       console.error('[live/gift] broadcast failed', e);
     }

@@ -27,6 +27,7 @@
     "iconsax-react": "^0.0.8",
     "livekit-client": "^2.23.0",
     "livekit-server-sdk": "^2.19.1",
+    "lottie-web": "^5.13.0",
     "maplibre-gl": "^3.6.2",
     "next": "14.0.4",
     "react": "^18.2.0",

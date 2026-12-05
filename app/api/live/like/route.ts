@@ -9,18 +9,26 @@ import { publishToRoom, roomNameFor } from '@/lib/live/server';
  *
  * Likes used to ride lossy client data packets, so any client
  * could inflate the count and no total was ever recorded. Now the
- * tap lands here: public.live_add_likes (migration 093) bumps
- * live_sessions.like_count atomically (it clamps n to 1..15 and
- * refuses a session that is not live), and the new total is
- * broadcast on the 'likes' topic as a lossy packet. Clients render
- * the total, never a locally incremented guess.
+ * tap lands here and public.live_like_batch (migration 113) does
+ * the whole batch in one transaction: a database token bucket
+ * (live_like_keys, one accepted batch per user per session per
+ * 2 seconds, matching the client's batching; this replaces the
+ * old per-instance memory map, which gave every instance its own
+ * budget), the atomic like_count bump, and the broadcast
+ * decision. Broadcasts coalesce per session: the RPC returns
+ * broadcast_due at most once per second, and only then does this
+ * route publish the new total on the 'likes' topic as a lossy
+ * packet. Clients render the total, never a locally incremented
+ * guess. A throttled batch is not an error: the client keeps its
+ * pending taps and folds them into the next batch.
  */
 
-// Per-instance best effort throttle: one accepted call per second
-// per user. Module memory only, so a multi-instance deploy gives
-// each instance its own budget; the database count stays correct
-// regardless, this just sheds spammy bursts.
-const lastLikeAt = new Map<string, number>();
+interface LikeBatchResult {
+  accepted: boolean;
+  throttled: boolean;
+  total: number | null;
+  broadcast_due: boolean;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -38,19 +46,7 @@ export async function POST(req: NextRequest) {
     const nRaw = Number(body.n ?? 1);
     const n = Number.isFinite(nRaw) ? Math.min(Math.max(Math.floor(nRaw), 1), 15) : 1;
 
-    const now = Date.now();
-    const last = lastLikeAt.get(user.id) ?? 0;
-    if (now - last < 1000) {
-      return NextResponse.json({ success: true, throttled: true, total: null });
-    }
-    lastLikeAt.set(user.id, now);
-    if (lastLikeAt.size > 10_000) {
-      for (const [key, value] of lastLikeAt) {
-        if (now - value > 60_000) lastLikeAt.delete(key);
-      }
-    }
-
-    const { data, error } = await supabase.rpc('live_add_likes', {
+    const { data, error } = await supabase.rpc('live_like_batch', {
       p_session: sessionId,
       p_n: n,
     });
@@ -65,27 +61,36 @@ export async function POST(req: NextRequest) {
       console.error('[live/like]', error);
       return NextResponse.json({ error: 'Like failed' }, { status: 500 });
     }
-    const total = typeof data === 'number' ? data : Number(data ?? 0);
+    const result = data as unknown as LikeBatchResult;
+    const total = typeof result?.total === 'number' ? result.total : null;
 
-    // Broadcast the new total, lossy: a dropped like packet is
-    // overtaken by the next tap's total anyway.
-    try {
-      const service = serviceDb();
-      const { data: session } = await service
-        .from('live_sessions')
-        .select('id, livekit_room')
-        .eq('id', sessionId)
-        .maybeSingle();
-      if (session) {
-        await publishToRoom(
-          roomNameFor(session),
-          'likes',
-          { topic: 'likes', total, delta: n },
-          { lossy: true }
-        );
+    if (!result?.accepted) {
+      return NextResponse.json({ success: true, throttled: true, total });
+    }
+
+    // Broadcast the new total only when the coalescing window
+    // says it is due (at most once per second per session),
+    // lossy: a dropped like packet is overtaken by the next
+    // total anyway.
+    if (result.broadcast_due && total !== null) {
+      try {
+        const service = serviceDb();
+        const { data: session } = await service
+          .from('live_sessions')
+          .select('id, livekit_room')
+          .eq('id', sessionId)
+          .maybeSingle();
+        if (session) {
+          await publishToRoom(
+            roomNameFor(session),
+            'likes',
+            { topic: 'likes', total, delta: n },
+            { lossy: true }
+          );
+        }
+      } catch (e) {
+        console.error('[live/like] broadcast failed', e);
       }
-    } catch (e) {
-      console.error('[live/like] broadcast failed', e);
     }
 
     return NextResponse.json({ success: true, total });

@@ -10,6 +10,7 @@ import {
   ALL_MOD_PERMS,
   type ModPerm,
 } from '@/lib/live/modPerms';
+import { resolveSenderDisplay } from '@/lib/live/access';
 
 /**
  * POST /api/live/moderate
@@ -58,6 +59,8 @@ const MOD_ALLOWED = new Set([
   'kick',
   'ban_session',
   'set_pin',
+  'pin_message',
+  'unpin_message',
 ]);
 /** The permission a moderator caller needs for each action. */
 const ACTION_PERMS: Record<string, ModPerm> = {
@@ -66,6 +69,10 @@ const ACTION_PERMS: Record<string, ModPerm> = {
   kick: 'kick',
   ban_session: 'ban_session',
   set_pin: 'pin',
+  // Pinning a viewer's comment rides the same pin permission as
+  // the host's own pinned note (Phase 2, item 2.3).
+  pin_message: 'pin',
+  unpin_message: 'pin',
 };
 
 export async function POST(req: NextRequest) {
@@ -362,6 +369,60 @@ export async function POST(req: NextRequest) {
         .eq('id', sessionId);
       if (error) throw error;
       return NextResponse.json({ ok: true, pinnedText: text || null });
+    }
+
+    if (action === 'pin_message') {
+      // Pin a viewer's chat line (Phase 2, item 2.3). The client
+      // sends only the message id: the text and the sender are
+      // read back from the chat log, so nobody can pin words that
+      // were never said. The line already passed the chat send
+      // scan when it was sent, which is the scan the brief asks
+      // for.
+      const messageId =
+        typeof body.messageId === 'string' ? body.messageId : '';
+      if (!messageId) {
+        return NextResponse.json(
+          { error: 'messageId required' },
+          { status: 400 }
+        );
+      }
+      const { data: line } = await service
+        .from('live_chat_log')
+        .select('sender_id, body')
+        .eq('session_id', sessionId)
+        .eq('message_id', messageId)
+        .maybeSingle();
+      if (!line) {
+        return NextResponse.json(
+          { error: 'That message is not in this room anymore.' },
+          { status: 404 }
+        );
+      }
+      const display = await resolveSenderDisplay(
+        service,
+        session.provider_id,
+        line.sender_id as string
+      );
+      const pinnedMessage = {
+        id: messageId,
+        name: display.name,
+        text: String(line.body ?? '').slice(0, 300),
+      };
+      const { error } = await service
+        .from('live_sessions')
+        .update({ pinned_message: pinnedMessage })
+        .eq('id', sessionId);
+      if (error) throw error;
+      return NextResponse.json({ ok: true, pinnedMessage });
+    }
+
+    if (action === 'unpin_message') {
+      const { error } = await service
+        .from('live_sessions')
+        .update({ pinned_message: null })
+        .eq('id', sessionId);
+      if (error) throw error;
+      return NextResponse.json({ ok: true, pinnedMessage: null });
     }
 
     if (action === 'set_slow') {
