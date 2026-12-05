@@ -39,6 +39,9 @@ import { ngnForCoins } from '@/lib/utils/helpers'
 import { HelpTip } from '@/components/ui/Tooltip'
 import { MeetupsCard } from '@/components/meetups/MeetupsCard'
 import { ClubEmotesManager } from '@/components/social/ClubEmotesManager'
+import { VaultManager } from '@/components/social/VaultManager'
+import { TierManager } from '@/components/social/TierManager'
+import { MassMessageSender } from '@/components/social/MassMessageSender'
 import { CLUB_COPY } from '@/lib/content/copy'
 import { CLUB_BADGE_COLORS } from '@/lib/content/club'
 import { TrustedContactsCard } from '@/components/meetups/TrustedContactsCard'
@@ -861,6 +864,9 @@ export default function ProfilePage() {
               </div>
             </div>
             <ClubEmotesManager />
+            <VaultManager />
+            {userId && <TierManager providerId={userId} />}
+            {userId && <MassMessageSender providerId={userId} />}
           </div>
 
           {/* ---- Services ---- */}

@@ -32,6 +32,7 @@ import { resolveStoryList } from '@/lib/stories/media'
 import { SubscribeCard } from '@/components/social/SubscribeCard'
 import { TopFansStrip } from '@/components/social/TopFansStrip'
 import { PrivateSnaps } from '@/components/social/PrivateSnaps'
+import { PostsFeed } from '@/components/social/PostsFeed'
 import { PhotoWatermark } from '@/components/media/PhotoWatermark'
 import { ProfileViewTracker } from '@/components/analytics/ProfileViewTracker'
 import { Tooltip, HelpTip } from '@/components/ui/Tooltip'
@@ -1220,7 +1221,13 @@ export default function ModelDetailPage() {
       {/* Tab content: fixed min-height so switching tabs never shifts layout. */}
       <div className="min-h-[320px] px-4 py-3">
         {activeTab === 'posts' && (
-          totalSlides === 0 ? (
+          <div>
+            <PostsFeed
+              providerId={provider.id}
+              providerName={provider.displayName}
+              isOwner={viewerIsOwner}
+            />
+          {totalSlides === 0 ? (
             <p className="py-8 text-center text-sm text-neutral-400">No posts yet.</p>
           ) : (
             <div data-protect className="grid grid-cols-3 gap-1">
@@ -1249,6 +1256,8 @@ export default function ModelDetailPage() {
               ))}
             </div>
           )
+          }
+          </div>
         )}
         {activeTab === 'services' && (
           <div className="space-y-4">

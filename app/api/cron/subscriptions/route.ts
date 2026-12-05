@@ -3,7 +3,7 @@ import { withCronRun } from '@/lib/cron/runs';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
 import { getSnapStanding, snapBlockCopy } from '@/lib/snaps/rules';
-import { CLUB_COPY } from '@/lib/content/copy';
+import { CLUB_COPY, POST_COPY } from '@/lib/content/copy';
 import { coinsWithNgn } from '@/lib/utils/helpers';
 import {
   enqueueEarningRetry,
@@ -60,10 +60,16 @@ interface DueRow {
   grace_started_at: string | null;
   grace_retry_count: number | null;
   renewal_reminded_at: string | null;
+  tier_id: string | null;
+  pending_tier_id: string | null;
+  period_months: number | null;
+  is_trial: boolean | null;
+  trial_ends_at: string | null;
+  trial_reminder_sent_at: string | null;
 }
 
 const DUE_SELECT =
-  'id, subscriber_id, provider_id, price_coins, status, auto_renew, current_period_end, grace_started_at, grace_retry_count, renewal_reminded_at';
+  'id, subscriber_id, provider_id, price_coins, status, auto_renew, current_period_end, grace_started_at, grace_retry_count, renewal_reminded_at, tier_id, pending_tier_id, period_months, is_trial, trial_ends_at, trial_reminder_sent_at';
 
 async function getCutPct(svc: Svc): Promise<number> {
   const { data } = await svc
@@ -114,6 +120,7 @@ async function handleGET(req: NextRequest) {
       .select(DUE_SELECT)
       .eq('status', 'active')
       .eq('auto_renew', true)
+      .eq('is_trial', false)
       .gt('current_period_end', nowIso)
       .lte('current_period_end', windowEnd.toISOString())
       .limit(200);
@@ -146,6 +153,38 @@ async function handleGET(req: NextRequest) {
     }
   }
 
+  // 1b. Trial reminders (Phase 4): a trial converts only when a
+  // reminder was sent 24 hours before its end, so this pass runs
+  // daily and stamps trial_reminder_sent_at as it notifies.
+  let trialReminded = 0;
+  {
+    const dayAhead = new Date(now.getTime() + DAY_MS);
+    const { data: trials } = await svc
+      .from('subscriptions')
+      .select(DUE_SELECT)
+      .eq('status', 'active')
+      .eq('is_trial', true)
+      .is('trial_reminder_sent_at', null)
+      .gt('trial_ends_at', nowIso)
+      .lte('trial_ends_at', dayAhead.toISOString())
+      .limit(200);
+    for (const sub of (trials ?? []) as DueRow[]) {
+      const clubName = await clubNameFor(svc, sub.provider_id);
+      await notifyUsers({
+        userIds: [sub.subscriber_id],
+        type: 'trial_reminder',
+        title: POST_COPY.trialReminderTitle,
+        body: POST_COPY.trialReminderBody(clubName, sub.price_coins),
+        link: `/companion/${sub.provider_id}`,
+      }).catch(() => {});
+      await svc
+        .from('subscriptions')
+        .update({ trial_reminder_sent_at: nowIso })
+        .eq('id', sub.id);
+      trialReminded += 1;
+    }
+  }
+
   // 2. Due renewals.
   const { data: due, error } = await svc
     .from('subscriptions')
@@ -165,6 +204,8 @@ async function handleGET(req: NextRequest) {
   let ended = 0;
   let paused = 0;
   let skipped = 0;
+  let trialConverted = 0;
+  let trialEnded = 0;
   const cutPct = await getCutPct(svc);
 
   for (const sub of (due ?? []) as DueRow[]) {
@@ -173,6 +214,97 @@ async function handleGET(req: NextRequest) {
       ? new Date(sub.grace_started_at).getTime()
       : 0;
     const clubName = await clubNameFor(svc, sub.provider_id);
+    const periodMonths = Math.max(1, sub.period_months ?? 1);
+
+    // Trials (Phase 4): a trial converts only when auto renew is
+    // on AND the 24 hour reminder went out. Anything else ends
+    // the trial here, with no charge and no grace.
+    if (sub.is_trial) {
+      const endTrial = async (status: 'lapsed' | 'cancelled') => {
+        await svc
+          .from('subscriptions')
+          .update({ status })
+          .eq('id', sub.id);
+        await notifyUsers({
+          userIds: [sub.subscriber_id],
+          type: 'subscription_lapsed',
+          title: POST_COPY.trialEndedTitle,
+          body: POST_COPY.trialEndedBody(clubName),
+          link: `/companion/${sub.provider_id}`,
+        }).catch(() => {});
+        trialEnded += 1;
+      };
+      if (sub.auto_renew === false || !sub.trial_reminder_sent_at) {
+        await endTrial('lapsed');
+        continue;
+      }
+      const standingTrial = await getSnapStanding(svc, sub.provider_id);
+      if (!standingTrial.canEarn) {
+        await endTrial('cancelled');
+        continue;
+      }
+      const trialNewEnd = new Date(
+        new Date(sub.current_period_end).getTime() + periodMonths * 30 * DAY_MS
+      );
+      const trialRef = `${sub.id}:trial:${trialNewEnd.toISOString()}`;
+      const { error: trialSpendErr } = await svc.rpc('spend_coins', {
+        p_user_id: sub.subscriber_id,
+        p_amount: sub.price_coins,
+        p_kind: 'subscription_charge',
+        p_ref: trialRef,
+        p_meta: {},
+      });
+      if (trialSpendErr) {
+        await endTrial('lapsed');
+        continue;
+      }
+      await svc
+        .from('subscriptions')
+        .update({
+          status: 'active',
+          is_trial: false,
+          trial_ends_at: null,
+          current_period_end: trialNewEnd.toISOString(),
+          grace_started_at: null,
+          grace_retry_count: 0,
+        })
+        .eq('id', sub.id);
+      const trialShare = Math.floor((sub.price_coins * (100 - cutPct)) / 100);
+      if (trialShare > 0) {
+        const { error: trialCreditErr } = await svc.rpc('credit_coins', {
+          p_user_id: sub.provider_id,
+          p_amount: trialShare,
+          p_kind: 'subscription_earning',
+          p_ref: trialRef,
+          p_meta: {},
+        });
+        if (trialCreditErr) {
+          await enqueueEarningRetry(svc, {
+            userId: sub.provider_id,
+            amount: trialShare,
+            kind: 'subscription_earning',
+            ref: trialRef,
+            error: trialCreditErr.message,
+          }).catch((e) => console.error('[cron/subscriptions] trial retry queue failed', e));
+        }
+      }
+      await notifyUsers({
+        userIds: [sub.subscriber_id],
+        type: 'subscription_renewed',
+        title: 'Your free trial turned into a membership',
+        body: `Your ${clubName} trial ended and your paid membership has started at ${coinsWithNgn(sub.price_coins)} a month.`,
+        link: `/companion/${sub.provider_id}`,
+      }).catch(() => {});
+      await notifyUsers({
+        userIds: [sub.provider_id],
+        type: 'subscription_started',
+        title: 'A trial became a paid membership',
+        body: `A free trial of ${clubName} turned into a paid membership.`,
+        link: '/models/subscribers',
+      }).catch(() => {});
+      trialConverted += 1;
+      continue;
+    }
 
     // Auto renew off: the paid period has ended, so the
     // subscription ends here. No charge, no grace.
@@ -205,12 +337,31 @@ async function handleGET(req: NextRequest) {
       continue;
     }
 
+    // A pending downgrade (Phase 4) lands at this renewal: the
+    // charge becomes the lower tier's period price, and the row
+    // takes the new tier. Bundles roll by their own period
+    // length (period_months), not a flat 30 days.
+    let chargeAmount = sub.price_coins;
+    let applyTierId: string | null = null;
+    if (sub.pending_tier_id) {
+      const { data: pendingTier } = await svc
+        .from('sub_tiers')
+        .select('id, price_coins')
+        .eq('id', sub.pending_tier_id)
+        .maybeSingle();
+      if (pendingTier) {
+        const pt = pendingTier as { id: string; price_coins: number };
+        applyTierId = pt.id;
+        chargeAmount = pt.price_coins * periodMonths;
+      }
+    }
+
     const newEnd = new Date(
-      new Date(sub.current_period_end).getTime() + 30 * DAY_MS
+      new Date(sub.current_period_end).getTime() + periodMonths * 30 * DAY_MS
     );
     const { error: spendErr } = await svc.rpc('spend_coins', {
       p_user_id: sub.subscriber_id,
-      p_amount: sub.price_coins,
+      p_amount: chargeAmount,
       p_kind: 'subscription_charge',
       p_ref: `${sub.id}:${newEnd.toISOString()}`,
       p_meta: {},
@@ -263,7 +414,8 @@ async function handleGET(req: NextRequest) {
       continue;
     }
 
-    // Charged: roll the period forward and clear grace state.
+    // Charged: roll the period forward and clear grace state. A
+    // pending downgrade lands in the same write.
     const { error: updErr } = await svc
       .from('subscriptions')
       .update({
@@ -271,6 +423,9 @@ async function handleGET(req: NextRequest) {
         current_period_end: newEnd.toISOString(),
         grace_started_at: null,
         grace_retry_count: 0,
+        ...(applyTierId
+          ? { tier_id: applyTierId, pending_tier_id: null, price_coins: chargeAmount }
+          : {}),
       })
       .eq('id', sub.id);
     if (updErr) {
@@ -281,7 +436,7 @@ async function handleGET(req: NextRequest) {
 
     // Settle the Companion's share. A failed credit becomes an
     // idempotent retry job keyed on the ledger (kind, ref) pair.
-    const share = Math.floor((sub.price_coins * (100 - cutPct)) / 100);
+    const share = Math.floor((chargeAmount * (100 - cutPct)) / 100);
     if (share > 0) {
       const ref = `${sub.id}:${newEnd.toISOString()}`;
       const { error: creditErr } = await svc.rpc('credit_coins', {
@@ -307,7 +462,7 @@ async function handleGET(req: NextRequest) {
       userIds: [sub.subscriber_id],
       type: 'subscription_renewed',
       title: 'Your fan club renewed',
-      body: `Your membership of ${clubName} renewed for ${coinsWithNgn(sub.price_coins)}.`,
+      body: `Your membership of ${clubName} renewed for ${coinsWithNgn(chargeAmount)}.`,
       link: `/companion/${sub.provider_id}`,
     }).catch(() => {});
     await notifyUsers({
@@ -324,6 +479,9 @@ async function handleGET(req: NextRequest) {
     ok: true,
     retriesSettled: retries.settled,
     reminded,
+    trialReminded,
+    trialConverted,
+    trialEnded,
     renewed,
     graced,
     lapsed,

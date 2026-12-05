@@ -82,3 +82,173 @@ export const CLUB_COPY = {
   topFansTitle: 'Top fans this week',
   topFansEmpty: 'No fan points earned yet this week. Send a gift or watch a live to climb this board.',
 } as const;
+
+/**
+ * Paid content copy (Phase 4): posts, tiers, bundles, promos and
+ * trials, tips, the vault, and mass messages. Money always
+ * carries its exact naira twin through coinsWithNgn or the
+ * CoinPrice component; the sentences here stay money free except
+ * where a builder formats the amount in.
+ */
+export const POST_COPY = {
+  /** Posts feed and composer. */
+  postsTitle: 'Posts',
+  postsEmpty: 'No posts yet.',
+  newPost: 'New post',
+  captionPlaceholder: 'Say something about this post',
+  accessFree: 'Everyone',
+  accessSubscribers: 'Fan club',
+  accessPpv: 'Pay to view',
+  accessHint:
+    'Choose who can open this post. Everyone is free, Fan club is for your members, and Pay to view charges each member once.',
+  tierMinLabel: 'Lowest tier that can open this post',
+  tierMinHint:
+    'Members in this tier and every higher tier can open the post. Lower tiers see it locked.',
+  ppvPriceLabel: 'Price to unlock',
+  ppvPriceHint:
+    'Each member pays this once to open the post for good. You keep your share after the platform cut, the same split as locked messages.',
+  scheduleLabel: 'Schedule for later',
+  scheduleHint:
+    'Times are shown in Lagos time (Africa/Lagos). A scheduled post still needs review approval before it can go out; if approval has not landed by its time, it waits in the review queue and we tell you.',
+  submitForReview: 'Send for review',
+  schedulePost: 'Schedule post',
+  postPendingReview: 'Waiting for review. Our team checks every post before members can see it.',
+  postRejected: 'Not approved. Please adjust it and send it for review again.',
+  postScheduledNote: (when: string) => `Scheduled for ${when} (Lagos time).`,
+  postPublished: 'Your post is live.',
+  postRemoved: 'This post has been removed.',
+  lockedPostNote: 'Locked post. Join the fan club or unlock it to see the full post.',
+  unlockPost: 'Unlock post',
+  unlockHint:
+    'You pay once and the post stays open for you for good. The Companion keeps her share after the platform cut.',
+  alreadyUnlocked: 'You have already unlocked this post.',
+  /** Review outcomes told to the Companion. */
+  reviewNeededTitle: 'A scheduled post needs review',
+  reviewNeededBody:
+    'One of your scheduled posts reached its time before review finished, so it is waiting in the review queue instead of going out. It will publish as soon as it is approved.',
+  publishedTitle: 'Your post is live',
+  publishedBody: 'Your scheduled post has been published.',
+  rejectedTitle: 'A post was not approved',
+  rejectedBody:
+    'Our review team could not approve one of your posts. Open your posts to see the reason and adjust it.',
+  approvedTitle: 'Your post was approved',
+  approvedBody: 'Your post passed review and is now live for your members.',
+  /** Comments. */
+  commentsTitle: 'Comments',
+  commentPlaceholder: 'Write a comment',
+  commentSend: 'Comment',
+  commentBlocked:
+    'That comment cannot be posted. Please remove any contact details and try again.',
+  commentNotAllowed: 'You cannot comment on this post.',
+  commentHidden: 'Comment hidden',
+  hideComment: 'Hide',
+  blockCommenter: 'Block from commenting',
+  reportComment: 'Report',
+  reportThanks: 'Thank you. Our team will look at this comment.',
+  commentsLockedNote: 'Comments open when you unlock this post.',
+  /** Tiers. */
+  tiersTitle: 'Membership tiers',
+  tiersHint:
+    'Tiers let members choose how much support to give. Tier 1 is your fan club at its current price, and members already in the club keep the price they joined at.',
+  tierNameLabel: 'Tier name',
+  tierPriceLabel: 'Monthly price',
+  tierPerksLabel: 'What members get',
+  tierPerksHint:
+    'One perk per line. Members see this list before they join, so keep every promise real.',
+  tierRankLabel: (rank: number) => `Tier ${rank}`,
+  upgrade: 'Upgrade',
+  downgrade: 'Downgrade',
+  upgradeHint:
+    'Upgrading charges only the difference for the rest of this month, worked out by the days left. The new tier starts at once.',
+  downgradeHint:
+    'Downgrading takes effect at your next renewal. You keep your current tier until this paid month ends.',
+  downgradeSet: (dateLabel: string) =>
+    `Your tier changes at your renewal on ${dateLabel}.`,
+  currentTier: 'Your tier',
+  /** Bundles. */
+  bundlesTitle: 'Pay ahead and save',
+  bundleHint:
+    'A bundle pays for several months at once, today. If a member cancels early, the months already used stay paid and the unused months are refunded in coins to their balance.',
+  bundleMonths: (months: number) => `${months} months`,
+  bundleSave: (pct: number) => `Save ${pct}%`,
+  bundleSet: 'Bundle saved.',
+  bundleOff: 'Off',
+  /** Promos and trials. */
+  promoTitle: 'Special offers',
+  promoHint:
+    'A promo link gives new members money off their first month, or a free trial of 3 or 7 days. Each member can use one code once, and a free trial only ever happens once per member with you.',
+  promoCodeLabel: 'Code',
+  promoKindPercent: 'Percent off first month',
+  promoKindTrial: 'Free trial',
+  promoLimitLabel: 'How many members can use it',
+  promoExpiryLabel: 'Last day it works',
+  promoLinkLabel: 'Your join link',
+  promoCodePlaceholder: 'Have a code? Type it here',
+  promoApplied: 'Your code is applied below.',
+  promoInvalid: 'That code does not work. It may have ended or reached its limit.',
+  trialBadge: 'Free trial',
+  trialHint:
+    'A free trial needs a verified account. It turns into a paid membership only when auto renew is on, and we remind you a day before it ends. If auto renew is off, the trial simply ends.',
+  trialActiveNote: (dateLabel: string) =>
+    `Your free trial runs until ${dateLabel}.`,
+  trialReminderTitle: 'Your free trial ends tomorrow',
+  trialReminderBody: (clubName: string, coins: number) =>
+    `Your free trial of ${clubName} ends tomorrow. With auto renew on, it turns into a paid membership at ${coinsWithNgn(coins)} a month. Turn auto renew off in the fan club card if you do not want that.`,
+  trialEndedTitle: 'Your free trial has ended',
+  trialEndedBody: (clubName: string) =>
+    `Your free trial of ${clubName} has ended. You can join the fan club from her profile whenever you like.`,
+  joinOfferPercent: (pct: number) => `${pct}% off your first month`,
+  joinOfferTrial: (days: number) => `${days} days free, then the normal monthly price`,
+  joinTitle: 'You have been invited',
+  joinBody: (name: string) => `${name} set this offer aside for new fan club members.`,
+  joinCta: 'Join the fan club',
+  /** Tips. */
+  tip: 'Tip',
+  tipTitle: 'Send a tip',
+  tipHint:
+    'A tip is a gift of coins on top of everything else. The Companion keeps her share after the platform cut, and a tip cannot be taken back.',
+  tipNotePlaceholder: 'Add a kind note (optional)',
+  tipAmountLabel: 'Tip amount',
+  tipCustomPlaceholder: 'Or type an amount',
+  tipSend: 'Send tip',
+  tipSent: 'Your tip is on its way. Thank you.',
+  tipReceivedTitle: 'You received a tip',
+  tipReceivedBody: (coins: number) =>
+    `A member tipped you ${coinsWithNgn(coins)}. Open your earnings to see your share.`,
+  tipTooSmall: (coins: number) => `The smallest tip is ${coinsWithNgn(coins)}.`,
+  /** Vault. */
+  vaultTitle: 'Your vault',
+  vaultHint:
+    'Every photo and video you upload lives here once, and posts and messages use it from here. Deleting an item removes it everywhere it is not already sold.',
+  vaultFolderLabel: 'Folder',
+  vaultTagsLabel: 'Tags',
+  vaultTagsPlaceholder: 'red dress, studio, new',
+  vaultUsedIn: (posts: number, messages: number) =>
+    `Used in ${posts} post${posts === 1 ? '' : 's'} and ${messages} message${messages === 1 ? '' : 's'}`,
+  vaultDeletePpvConfirm:
+    'This item is part of a pay to view post that members have paid to open. Deleting it removes it from that post for everyone. Delete anyway?',
+  vaultDeleteConfirm: 'Delete this item from your vault?',
+  vaultEmpty: 'Nothing in your vault yet. Upload a photo or video to begin.',
+  /** Mass messages. */
+  massTitle: 'Message your members',
+  massHint:
+    'One message to a group of your members at once. It lands in each member chat like a normal message from you. You can send up to 3 of these a day.',
+  massSegmentLabel: 'Send to',
+  massSegmentAll: 'All members',
+  massSegmentTier: 'One tier',
+  massSegmentExpired: 'Members whose membership ended',
+  massSegmentTop: 'Top spenders, last 30 days',
+  massBodyPlaceholder: 'Write your message',
+  massPpvHint:
+    'You can lock the photo or video in this message with a price. Each member pays once to open it, at the same split as locked messages.',
+  massSend: 'Send to members',
+  massSent: (count: number) => `Sent to ${count} member${count === 1 ? '' : 's'}.`,
+  massLimit: 'You have sent 3 member messages today. The next one can go tomorrow.',
+  massReportDelivered: 'Delivered',
+  massReportUnlocked: 'Unlocked',
+  massReportEarned: 'Earned',
+  massEmpty: 'No member messages sent yet.',
+  massMutedNote:
+    'You muted her fan messages. They still arrive in this chat, quietly, with no alert.',
+} as const;
+

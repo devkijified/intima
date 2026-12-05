@@ -13,7 +13,9 @@ import { Tooltip, HelpTip } from '@/components/ui/Tooltip'
 import { IntimaLoader } from '@/components/shared/IntimaLoader'
 import { formatCompactPrice, coinsWithNgn } from '@/lib/utils/helpers'
 import { serviceTypeLabel } from '@/lib/connections/serviceType'
-import { ArrowLeft, Send, Sparkles, Lock, Timer, X, Image as ImageIcon, Smile, Mic, ReplyArrow, Edit, Copy, Trash2, Flag } from '@/lib/icons'
+import { ArrowLeft, Send, Sparkles, Lock, Timer, X, Image as ImageIcon, Smile, Mic, ReplyArrow, Edit, Copy, Trash2, Flag, Gift } from '@/lib/icons'
+import { TipSheet } from '@/components/social/TipSheet'
+import { POST_COPY } from '@/lib/content/copy'
 import Ticks from '@/components/chat/Ticks'
 import VoiceNote from '@/components/chat/VoiceNote'
 import EmojiPicker from '@/components/chat/EmojiPicker'
@@ -212,6 +214,9 @@ export default function ThreadPage() {
   // route, show the Masked chat header, and never carry the
   // legacy fee, intake or locked media surfaces.
   const [isMeetupThread, setIsMeetupThread] = useState(false)
+  const [isFanThread, setIsFanThread] = useState(false)
+  const [fanMuted, setFanMuted] = useState(false)
+  const [tipOpen, setTipOpen] = useState(false)
   const [meetupId, setMeetupId] = useState<string | null>(null)
   // Thread history loads in pages of 50, newest first; earlier
   // pages prepend on scroll to top (see loadEarlier).
@@ -457,6 +462,16 @@ export default function ThreadPage() {
       if (live) {
         setActive(conn.status === 'active')
         setIsMeetupThread((conn as { kind?: string }).kind === 'meetup')
+        const threadKind = (conn as { kind?: string }).kind
+        setIsFanThread(threadKind === 'fan')
+        if (threadKind === 'fan' && conn.client_id === user.id) {
+          void fetch(`/api/fan-mute?provider_id=${encodeURIComponent(conn.provider_id)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j) => {
+              if (live && j) setFanMuted(!!j.muted)
+            })
+            .catch(() => {})
+        }
         setMeetupId((conn as { meetup_id?: string | null }).meetup_id ?? null)
         setConnInfo({
           feeNgn: conn.fee_ngn ?? null,
@@ -1269,7 +1284,55 @@ export default function ThreadPage() {
             )}
           </p>
         </div>
+        {!isMeetupThread && other && !viewerIsProvider && (
+          <Tooltip label={POST_COPY.tipTitle} side="bottom" align="end">
+            <button
+              onClick={() => setTipOpen(true)}
+              aria-label={POST_COPY.tipTitle}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#AC244D] hover:bg-cream"
+            >
+              <Gift className="h-5 w-5" />
+            </button>
+          </Tooltip>
+        )}
       </div>
+
+      {/* Fan threads (Phase 4 mass messages): the member can mute
+          her fan messages; a muted Companion's sends land quietly
+          and never push. */}
+      {isFanThread && !viewerIsProvider && other && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-100 bg-cream/60 px-4 py-2">
+          <span className="text-xs font-medium text-charcoal">
+            {fanMuted ? POST_COPY.massMutedNote : `Fan messages from ${other.display_name ?? 'her'}`}
+          </span>
+          <button
+            onClick={async () => {
+              const next = !fanMuted
+              setFanMuted(next)
+              try {
+                await fetch('/api/fan-mute', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ provider_id: other.id, muted: next }),
+                })
+              } catch {
+                setFanMuted(!next)
+              }
+            }}
+            className="shrink-0 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm active:scale-95"
+          >
+            {fanMuted ? 'Unmute' : 'Mute'}
+          </button>
+        </div>
+      )}
+      {tipOpen && other && (
+        <TipSheet
+          to={other.id}
+          toName={other.display_name ?? 'her'}
+          threadId={connectionId}
+          onClose={() => setTipOpen(false)}
+        />
+      )}
 
       {/* Meetup threads are masked chats: no contact details,
           everything stays inside Intima until the two meet. */}
