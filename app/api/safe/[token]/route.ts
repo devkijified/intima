@@ -3,6 +3,9 @@ import { createMeetupsDb, type MeetupRow } from '@/lib/meetups/server';
 import { MEETUP_COPY } from '@/lib/meetups/copy';
 import { hashToken, planSummary } from '@/lib/meetups/safety';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 /**
  * GET /api/safe/[token]
  * The public resolver behind the shared plan page. No session:

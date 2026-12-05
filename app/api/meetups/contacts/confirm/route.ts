@@ -3,6 +3,9 @@ import { createMeetupsDb } from '@/lib/meetups/server';
 import { MEETUP_COPY } from '@/lib/meetups/copy';
 import { contactByToken, firstNameOf, loadProfileBasics } from '@/lib/meetups/safety';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 /**
  * /api/meetups/contacts/confirm
  * The public end of the trusted contact email link. No session:
