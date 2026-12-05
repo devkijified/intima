@@ -469,10 +469,10 @@ begin
   if p_starts_at is null then
     return 'bad_plan';
   end if;
-  if p_starts_at < now() + make_interval(hours => v_min_lead::double precision) then
+  if p_starts_at < now() + make_interval(hours => v_min_lead::int) then
     return 'bad_plan';
   end if;
-  if p_starts_at > now() + make_interval(days => v_max_lead::double precision) then
+  if p_starts_at > now() + make_interval(days => v_max_lead::int) then
     return 'bad_plan';
   end if;
 
@@ -589,7 +589,7 @@ begin
      and (v_cutoff is null or created_at > v_cutoff);
   if v_streak >= v_cooldown_after
      and v_streak_last is not null
-     and v_streak_last + make_interval(hours => v_cooldown_hours::double precision) > v_now then
+     and v_streak_last + make_interval(hours => v_cooldown_hours::int) > v_now then
     raise exception 'cooling_down';
   end if;
 
@@ -641,7 +641,7 @@ begin
   select created_at into v_requester_created
     from public.profiles where id = p_requester;
   if v_requester_created is null
-     or v_requester_created > v_now - make_interval(days => v_settings.min_account_days::double precision) then
+     or v_requester_created > v_now - make_interval(days => v_settings.min_account_days) then
     raise exception 'unavailable';
   end if;
   if v_settings.who = 'vetted_with_history'
@@ -666,7 +666,7 @@ begin
   ) values (
     p_requester, p_recipient, p_venue_id, p_starts_at,
     p_duration_minutes, nullif(trim(p_intro), ''), 'pending',
-    v_now + make_interval(hours => v_ttl_hours::double precision)
+    v_now + make_interval(hours => v_ttl_hours::int)
   )
   returning * into v_row;
 
