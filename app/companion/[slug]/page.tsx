@@ -24,6 +24,7 @@ import { formatCompactCount } from '@/lib/utils/helpers'
 import { getConnectionFeeNgn } from '@/lib/settings/platformSettings'
 import { useCall } from '@/components/calls/CallProvider'
 import { RequestConnectionModal } from '@/components/connections/RequestConnectionModal'
+import { RequestMeetup } from '@/components/meetups/RequestMeetup'
 import { evaluateEligibility, hasRequirements, type Eligibility } from '@/lib/connections/eligibility'
 import { companionShareLink, shareLink } from '@/lib/links'
 import { StoryViewer, type Story } from '@/components/stories/StoryViewer'
@@ -1006,12 +1007,7 @@ export default function ModelDetailPage() {
               Requirements not met yet
             </button>
           ) : (
-            <button
-              disabled
-              className="btn-luxe h-12 min-w-[218px] flex-1 gap-1.5 whitespace-nowrap px-4 text-[15px] opacity-60"
-            >
-              Meetups opening soon
-            </button>
+            <RequestMeetup recipientId={provider.id} recipientName={provider.displayName} />
           )}
           <HelpTip
             className="shrink-0 self-center"

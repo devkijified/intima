@@ -16,7 +16,7 @@ import {
  * facing Verification flow. States come from /api/vetting:
  * Not verified, Pay, Verifying, Verified, Needs review, Could
  * not verify. The fee pays for the member's own government ID
- * check (NIN, BVN or driver's licence) through Dojah; the ID
+ * check (NIN, BVN or driver's licence) through Prembly; the ID
  * number and the selfie go to the lookup route and are never
  * stored by the app. A `next` path returns the member to where
  * they came from once they are Verified.

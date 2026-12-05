@@ -37,6 +37,7 @@ import { scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck'
 import { HelpSheet } from '@/components/safety/HelpSheet'
 import { ngnForCoins } from '@/lib/utils/helpers'
 import { HelpTip } from '@/components/ui/Tooltip'
+import { MeetupsCard } from '@/components/meetups/MeetupsCard'
 import { PageHeader } from '@/app/(dashboard)/_components/PageHeader'
 
 import { useCities } from '@/lib/citiesLive'
@@ -547,6 +548,11 @@ export default function ProfilePage() {
           </Link>
         </div>
       )}
+
+      {/* Meetups (Phase 2): the member's own consent settings.
+          Off by default; the card stays reachable while meetups
+          are not launched yet so the flow can be set up early. */}
+      <MeetupsCard />
 
       {role === 'model' ? (
         <>

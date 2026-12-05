@@ -20,6 +20,8 @@ import { REACTION_EMOJIS } from '@/lib/chat/emojis'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
 import { reencodeImage } from '@/lib/uploads/reencode'
 import { showToast } from '@/lib/toast'
+import { MEETUP_COPY } from '@/lib/meetups/copy'
+import { scanMeetupText } from '@/lib/meetups/scan'
 import {
   isPrivateMediaPath,
   noteMediaUnlocked,
@@ -196,6 +198,10 @@ export default function ThreadPage() {
   const [other, setOther] = useState<Counterpart | null>(null)
   const [otherRating, setOtherRating] = useState<{ avg: number; count: number } | null>(null)
   const [connInfo, setConnInfo] = useState<{ feeNgn: number | null; feeState: string | null; disputeDeadline: string | null; serviceType: string | null; offerNgn: number | null } | null>(null)
+  // Meetup threads (kind = 'meetup') send through the server
+  // route, show the Masked chat header, and never carry the
+  // legacy fee, intake or locked media surfaces.
+  const [isMeetupThread, setIsMeetupThread] = useState(false)
   const [intakeAnswers, setIntakeAnswers] = useState<{ q: string; a: string }[]>([])
   const [viewerIsProvider, setViewerIsProvider] = useState(false)
   const [otherIsFan, setOtherIsFan] = useState(false)
@@ -415,7 +421,7 @@ export default function ThreadPage() {
 
       const { data: conn } = await supabase
         .from('connections')
-        .select('id, client_id, provider_id, status, fee_ngn, fee_state, dispute_deadline, intake_answers, service_type, proposed_rate_ngn')
+        .select('id, client_id, provider_id, status, fee_ngn, fee_state, dispute_deadline, intake_answers, service_type, proposed_rate_ngn, kind, meetup_id')
         .eq('id', connectionId)
         .single()
       if (!conn || (conn.client_id !== user.id && conn.provider_id !== user.id)) {
@@ -423,6 +429,7 @@ export default function ThreadPage() {
       }
       if (live) {
         setActive(conn.status === 'active')
+        setIsMeetupThread((conn as { kind?: string }).kind === 'meetup')
         setConnInfo({
           feeNgn: conn.fee_ngn ?? null,
           feeState: conn.fee_state ?? null,
@@ -751,6 +758,31 @@ export default function ThreadPage() {
     return () => el.removeEventListener('load', onLoad, true)
   }, [])
 
+  /**
+   * Meetup threads send through POST /api/chat/send: the server
+   * checks membership, the writable rule, the rate limit and
+   * the contact and solicitation scans before writing, and the
+   * database refuses direct inserts into meetup threads. The
+   * route answers with the stored row, or with the plain
+   * sentence that stopped the message.
+   */
+  const sendViaServer = async (
+    payload: Record<string, unknown>,
+  ): Promise<{ row: Msg | null; error: string | null }> => {
+    try {
+      const res = await fetch('/api/chat/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectionId, ...payload }),
+      })
+      const j = (await res.json()) as { message?: Msg; error?: string }
+      if (!res.ok) return { row: null, error: j.error ?? MEETUP_COPY.failed }
+      return { row: j.message ?? null, error: null }
+    } catch {
+      return { row: null, error: MEETUP_COPY.failed }
+    }
+  }
+
   const send = async (body: string) => {
     const text = body.trim()
     if (!text || !me || sending || !active) return
@@ -758,6 +790,20 @@ export default function ThreadPage() {
 
     // Edit mode: the composer is holding an existing message.
     if (editTarget) {
+      // A meetup thread edit passes the same scans a fresh send
+      // would, so an edit can never smuggle in what a send
+      // could not carry.
+      if (isMeetupThread) {
+        const scan = scanMeetupText(text)
+        if (!scan.clean) {
+          showToast(
+            scan.kind === 'solicitation'
+              ? MEETUP_COPY.blockedMoney
+              : MEETUP_COPY.blockedContact,
+          )
+          return
+        }
+      }
       const target = editTarget
       setSending(true)
       setMsgs((prev) =>
@@ -796,15 +842,31 @@ export default function ThreadPage() {
     setInput('')
     setReplyTarget(null)
     setShowTemplates(false)
-    const { data: row, error } = await supabase.from('messages').insert({
-      connection_id: connectionId,
-      sender_id: me,
-      body: text.slice(0, 1000),
-      ...(quote ? { reply_to_id: quote.id, reply_snapshot: snapshotOf(quote) } : {}),
-      ...(disappearing ? { expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString() } : {}),
-    }).select(MSG_COLS).single()
+    let row: Msg | null = null
+    let sendError: string | null = null
+    if (isMeetupThread) {
+      const via = await sendViaServer({
+        body: text.slice(0, 1000),
+        ...(quote ? { replyToId: quote.id, replySnapshot: snapshotOf(quote) } : {}),
+        ...(disappearing
+          ? { expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString() }
+          : {}),
+      })
+      row = via.row
+      sendError = via.error
+    } else {
+      const { data: inserted, error } = await supabase.from('messages').insert({
+        connection_id: connectionId,
+        sender_id: me,
+        body: text.slice(0, 1000),
+        ...(quote ? { reply_to_id: quote.id, reply_snapshot: snapshotOf(quote) } : {}),
+        ...(disappearing ? { expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString() } : {}),
+      }).select(MSG_COLS).single()
+      if (error) sendError = 'That message did not send. Please try again.'
+      row = (inserted as Msg | null) ?? null
+    }
     setSending(false)
-    if (!error && row) {
+    if (row) {
       const m = row as Msg
       setMsgs((prev) => {
         const without = prev.filter((x) => x.id !== tempId)
@@ -829,7 +891,7 @@ export default function ThreadPage() {
       setMsgs((prev) => prev.filter((x) => x.id !== tempId))
       setInput(text)
       if (quote) setReplyTarget(quote)
-      showToast('That message did not send. Please try again.')
+      showToast(sendError ?? 'That message did not send. Please try again.')
     }
   }
 
@@ -880,21 +942,38 @@ export default function ThreadPage() {
     try {
       const { path, previewUrl } = await uploadChatBlob(blob, ext, mimeType)
       const quote = replyTarget
-      const { data: row, error } = await createClient()
-        .from('messages')
-        .insert({
-          connection_id: connectionId,
-          sender_id: me,
+      let row: Msg | null = null
+      let sendError: string | null = null
+      if (isMeetupThread) {
+        const via = await sendViaServer({
           body: 'Voice note',
-          media_url: path,
-          media_type: 'audio',
-          media_duration_seconds: secs,
-          ...(quote ? { reply_to_id: quote.id, reply_snapshot: snapshotOf(quote) } : {}),
-          ...(disappearing ? { expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString() } : {}),
+          mediaUrl: path,
+          mediaType: 'audio',
+          mediaDurationSeconds: secs,
+          ...(quote ? { replyToId: quote.id, replySnapshot: snapshotOf(quote) } : {}),
+          ...(disappearing ? { expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString() } : {}),
         })
-        .select(MSG_COLS)
-        .single()
-      if (!error && row) {
+        row = via.row
+        sendError = via.error
+      } else {
+        const { data: inserted, error } = await createClient()
+          .from('messages')
+          .insert({
+            connection_id: connectionId,
+            sender_id: me,
+            body: 'Voice note',
+            media_url: path,
+            media_type: 'audio',
+            media_duration_seconds: secs,
+            ...(quote ? { reply_to_id: quote.id, reply_snapshot: snapshotOf(quote) } : {}),
+            ...(disappearing ? { expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString() } : {}),
+          })
+          .select(MSG_COLS)
+          .single()
+        if (error) sendError = 'That voice note did not send. Please try again.'
+        row = (inserted as Msg | null) ?? null
+      }
+      if (row) {
         const m = row as Msg
         setSignedUrls((prev) => ({ ...prev, [m.id]: previewUrl }))
         setMsgs((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]))
@@ -913,7 +992,7 @@ export default function ThreadPage() {
           }).catch(() => {})
         }
       } else {
-        showToast('That voice note did not send. Please try again.')
+        showToast(sendError ?? 'That voice note did not send. Please try again.')
       }
     } catch {
       showToast('Voice note upload failed. Please try again.')
@@ -943,22 +1022,37 @@ export default function ThreadPage() {
     setUploading(true)
     try {
       const { path, previewUrl } = await uploadChatMedia(file)
-      const supabase = createClient()
-      const { data: row, error } = await supabase
-        .from('messages')
-        .insert({
-          connection_id: connectionId,
-          sender_id: me,
+      let row: Msg | null = null
+      if (isMeetupThread) {
+        const via = await sendViaServer({
           body: file.type.startsWith('video/') ? 'Video' : 'Photo',
-          media_url: path,
-          media_type: file.type.startsWith('video/') ? 'video' : 'image',
+          mediaUrl: path,
+          mediaType: file.type.startsWith('video/') ? 'video' : 'image',
           ...(disappearing
-            ? { expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString() }
+            ? { expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString() }
             : {}),
         })
-        .select(MSG_COLS)
-        .single()
-      if (!error && row) {
+        row = via.row
+        if (via.error) showToast(via.error)
+      } else {
+        const supabase = createClient()
+        const { data: inserted, error } = await supabase
+          .from('messages')
+          .insert({
+            connection_id: connectionId,
+            sender_id: me,
+            body: file.type.startsWith('video/') ? 'Video' : 'Photo',
+            media_url: path,
+            media_type: file.type.startsWith('video/') ? 'video' : 'image',
+            ...(disappearing
+              ? { expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString() }
+              : {}),
+          })
+          .select(MSG_COLS)
+          .single()
+        if (!error) row = (inserted as Msg | null) ?? null
+      }
+      if (row) {
         const m = row as Msg
         // Own upload: show it at once with the local preview URL
         // instead of waiting for a resolution round trip. The
@@ -1010,6 +1104,12 @@ export default function ThreadPage() {
   // is deliberately no paste-a-URL path: locked media lives in the
   // private bucket, so nothing about it can leak or hotlink.
   const sendPpv = async () => {
+    // Locked media is never part of a meetup chat.
+    if (isMeetupThread) {
+      showToast(MEETUP_COPY.lockedNotAllowed)
+      setShowPpv(false)
+      return
+    }
     const price = parseInt(ppvPrice, 10)
     if (!price || price <= 0 || !me || sendingMedia) return
     const path = ppvPath
@@ -1116,8 +1216,18 @@ export default function ThreadPage() {
         </div>
       </div>
 
-      {/* Fee protection + double-blind reviews */}
-      {active && connInfo && (
+      {/* Meetup threads are masked chats: no contact details,
+          everything stays inside Intima until the two meet. */}
+      {isMeetupThread && (
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-neutral-100 bg-cream/60 px-4 py-2">
+          <span className="text-xs font-semibold text-charcoal">{MEETUP_COPY.maskedChat}</span>
+          <HelpTip text={MEETUP_COPY.maskedChatExplainer} />
+        </div>
+      )}
+
+      {/* Fee protection + double-blind reviews: legacy threads
+          only. A meetup thread holds no money, ever. */}
+      {active && connInfo && !isMeetupThread && (
         <ConnectionCare
           connectionId={connectionId}
           feeState={connInfo.feeState}
@@ -1130,7 +1240,7 @@ export default function ThreadPage() {
 
       {/* What they want, plus screening answers: providers only, so
           she can see the intent and screen before chatting */}
-      {viewerIsProvider && (intakeAnswers.length > 0 || serviceTypeLabel(connInfo?.serviceType) !== null || connInfo?.offerNgn != null) && (
+      {viewerIsProvider && !isMeetupThread && (intakeAnswers.length > 0 || serviceTypeLabel(connInfo?.serviceType) !== null || connInfo?.offerNgn != null) && (
         <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col items-center px-3 pt-2">
           <button
             onClick={() => setShowIntake((v) => !v)}
@@ -1774,7 +1884,7 @@ export default function ThreadPage() {
               >
                 <ImageIcon className="h-5 w-5 text-neutral-500" />
               </button>
-              {viewerIsProvider && active && (
+              {viewerIsProvider && active && !isMeetupThread && (
                 <button
                   onClick={() => setShowPpv((v) => !v)}
                   aria-label="Send locked media"

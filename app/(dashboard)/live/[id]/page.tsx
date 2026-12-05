@@ -95,7 +95,7 @@ const CHAT_MODES: { value: ChatMode; label: string; help: string }[] = [
   {
     value: 'followers',
     label: 'Followers',
-    help: 'Only your followers and people connected with you can comment.',
+    help: 'Only your followers can comment.',
   },
   { value: 'fans', label: 'Fans only', help: 'Only fan club members can comment.' },
   {

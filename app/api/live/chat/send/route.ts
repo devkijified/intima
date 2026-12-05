@@ -99,9 +99,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: LIVE_COPY.muted }, { status: 403 });
     }
 
-    // Chat mode set by the host. 'followers' is read as the two
-    // audiences a host can actually have here: fan club subscribers
-    // and viewers holding an active connection with her.
+    // Chat mode set by the host. 'followers' is read as the
+    // audiences a host can actually have here: her followers,
+    // fan club subscribers and ticket holders (the meetups
+    // rebuild retired the old connection tie from live).
     const chatMode = (session.chat_mode as string | null) ?? 'all';
     const staff = access.isHost || access.isCohost || access.isModerator;
     if (chatMode === 'off' && !staff) {
@@ -120,7 +121,8 @@ export async function POST(req: NextRequest) {
       chatMode === 'followers' &&
       !staff &&
       !access.isSubscriber &&
-      !access.hasConnection
+      !access.isFollower &&
+      !access.hasTicket
     ) {
       return NextResponse.json(
         { error: 'Only followers and fan club members can chat in this live.' },

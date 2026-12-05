@@ -176,7 +176,7 @@ export interface LiveAccess {
   isModerator: boolean;
   isSubscriber: boolean;
   hasTicket: boolean;
-  hasConnection: boolean;
+  isFollower: boolean;
 }
 
 /**
@@ -229,11 +229,11 @@ export async function resolveLiveAccess(
     isModerator: false,
     isSubscriber: false,
     hasTicket: false,
-    hasConnection: false,
+    isFollower: false,
   };
   if (isHost) return base;
 
-  const [cohost, mod, ticket, conn, isSubscriber] = await Promise.all([
+  const [cohost, mod, ticket, follow, isSubscriber] = await Promise.all([
     service
       .from('live_cohosts')
       .select('id')
@@ -253,12 +253,14 @@ export async function resolveLiveAccess(
       .eq('session_id', session.id)
       .eq('user_id', userId)
       .maybeSingle(),
+    // The audience tie that used to come from connections now
+    // comes from follows (meetups rebuild): a follower of the
+    // host, never a paid connection.
     service
-      .from('connections')
-      .select('id')
-      .eq('client_id', userId)
+      .from('broadcast_follows')
+      .select('follower_id')
       .eq('provider_id', session.provider_id)
-      .eq('status', 'active')
+      .eq('follower_id', userId)
       .limit(1)
       .maybeSingle(),
     hasEffectiveSubscription(service, userId, session.provider_id),
@@ -270,7 +272,7 @@ export async function resolveLiveAccess(
     isModerator: !!mod.data,
     isSubscriber,
     hasTicket: !!ticket.data,
-    hasConnection: !!conn.data,
+    isFollower: !!follow.data,
   };
 
   if (session.access_mode === 'fans') {

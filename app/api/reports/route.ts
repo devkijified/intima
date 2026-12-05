@@ -13,10 +13,12 @@ function service() {
 
 /**
  * POST /api/reports
- * Body: { provider_id, reason, details? }
- * Files a safety report against a provider. Report text is user
+ * Body: { provider_id, reason, details?, meetup_id? }
+ * Files a safety report against a member. Report text is user
  * text, so it passes the same contact-leak scan as reviews and
- * broadcasts before it is stored.
+ * broadcasts before it is stored. meetup_id is set when the
+ * report comes from a meetup request, thread or plan, so the
+ * admin queue can group it with the plan it belongs to.
  *
  * Abuse threshold: once a provider holds 3 or more open reports
  * from the last 30 days, her profile is hidden from the map
@@ -35,6 +37,7 @@ export async function POST(req: NextRequest) {
     provider_id?: string;
     reason?: string;
     details?: string;
+    meetup_id?: string;
   } | null;
   if (!body?.provider_id) {
     return NextResponse.json({ error: 'provider_id is required' }, { status: 400 });
@@ -60,6 +63,7 @@ export async function POST(req: NextRequest) {
     reason,
     details: details || null,
     status: 'open',
+    ...(body.meetup_id ? { meetup_id: body.meetup_id } : {}),
   });
   if (insertError) {
     return NextResponse.json({ error: 'Could not file the report' }, { status: 500 });
