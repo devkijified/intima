@@ -49,7 +49,7 @@ export async function GET(req: NextRequest) {
       req.nextUrl.searchParams.get('manage') === '1' && hostId === user.id;
 
     const service = serviceDb();
-    const [{ data: club }, emotes, member, fanRow] = await Promise.all([
+    const [{ data: club }, emotes, member, fanRow, modRow] = await Promise.all([
       service
         .from('profiles')
         .select('club_name, club_badge_color')
@@ -63,10 +63,17 @@ export async function GET(req: NextRequest) {
         .eq('host_id', hostId)
         .eq('user_id', user.id)
         .maybeSingle(),
+      service
+        .from('live_moderators')
+        .select('id')
+        .eq('host_id', hostId)
+        .eq('user_id', user.id)
+        .maybeSingle(),
     ]);
     const level =
       (fanRow.data?.level as number | undefined) ?? 1;
     const isHost = user.id === hostId;
+    const isModerator = !!modRow.data;
     return NextResponse.json({
       club: {
         name: (club?.club_name as string | null) ?? null,
@@ -77,7 +84,9 @@ export async function GET(req: NextRequest) {
         isHost,
         isMember: member,
         level,
-        canUse: isHost || (member && level >= 3),
+        // Matches the chat send gate: staff (host, moderators)
+        // always see emote images; members see them from level 3.
+        canUse: isHost || isModerator || (member && level >= 3),
       },
     });
   } catch (e) {
