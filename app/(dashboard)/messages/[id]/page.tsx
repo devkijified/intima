@@ -218,6 +218,13 @@ export default function ThreadPage() {
   const [hasEarlier, setHasEarlier] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const loadingEarlierRef = useRef(false)
+  // False until the opening page has landed at the bottom and
+  // settled. While the first scroll to the bottom is still in
+  // flight, the container sits near the top, so its scroll
+  // events must not read as a scroll to top. The timer that
+  // flips this lives with the initial load below.
+  const historySettledRef = useRef(false)
+  const historySettledTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const suppressScrollRef = useRef(false)
   // The message whose report sheet is open (meetup threads).
   const [reportMsgFor, setReportMsgFor] = useState<Msg | null>(null)
@@ -432,6 +439,7 @@ export default function ThreadPage() {
 
   useEffect(() => {
     let live = true
+    historySettledRef.current = false
     ;(async () => {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
@@ -532,6 +540,19 @@ export default function ThreadPage() {
         .reverse()
         .filter((m) => !m.expires_at || new Date(m.expires_at).getTime() > Date.now())
       if (live) { setMsgs(fresh as Msg[]); setLoading(false) }
+      // The msgs effect now scrolls to the bottom, smoothly,
+      // so it takes a moment to land. Arm the settle timer:
+      // only once it fires may the scroll handler page in
+      // earlier history. Without this, the opening position
+      // near the top reads as a scroll to top and a second
+      // page loads on its own before the reader scrolls.
+      if (live) {
+        if (historySettledTimerRef.current) clearTimeout(historySettledTimerRef.current)
+        historySettledTimerRef.current = setTimeout(() => {
+          historySettledRef.current = true
+          historySettledTimerRef.current = null
+        }, 800)
+      }
 
       // Media view state for this thread: drives my view-once blur
       // and the sender side Seen labels. RLS returns only rows I am
@@ -657,7 +678,13 @@ export default function ThreadPage() {
       typingChannelRef.current = channel as unknown as { send: (args: Record<string, unknown>) => void }
       return () => { supabase.removeChannel(channel) }
     })()
-    return () => { live = false }
+    return () => {
+      live = false
+      if (historySettledTimerRef.current) {
+        clearTimeout(historySettledTimerRef.current)
+        historySettledTimerRef.current = null
+      }
+    }
   }, [connectionId, router])
 
   // Reactions: refetch the thread's set (small at this scale) and
@@ -773,7 +800,16 @@ export default function ThreadPage() {
       requestAnimationFrame(() => {
         const el2 = scrollRef.current
         if (el2) el2.scrollTop += el2.scrollHeight - prevHeight
+        // The in-flight flag stays up until the restored
+        // position is in place, so the scroll event this
+        // assignment fires cannot start another load. The
+        // restored position is in any case the reader's old
+        // offset plus a full page of height, far past the
+        // scroll handler's near-top gate.
+        loadingEarlierRef.current = false
+        setLoadingEarlier(false)
       })
+      return
     }
     loadingEarlierRef.current = false
     setLoadingEarlier(false)
@@ -1305,6 +1341,13 @@ export default function ThreadPage() {
       <div
         ref={scrollRef}
         onScroll={(e) => {
+          // Gated until the opening scroll to the bottom has
+          // settled (see historySettledRef): before that, the
+          // container still sits near the top and would page
+          // in earlier history on its own. The Load earlier
+          // messages button calls loadEarlier directly and is
+          // never gated.
+          if (!historySettledRef.current) return
           if (e.currentTarget.scrollTop < 90) void loadEarlier()
         }}
         className="flex-1 overflow-y-auto px-3 py-3"
