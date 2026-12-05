@@ -2,13 +2,15 @@
 const nextConfig = {
   experimental: {
     // ffmpeg-static ships a 77 MB binary the highlight route
-    // (app/api/live/highlight) runs to cut clips. Kept external
-    // so webpack never tries to bundle it, and the tracing
-    // include makes sure the binary itself lands in that one
-    // route's serverless output.
+    // (app/api/live/highlight) runs to cut clips and the
+    // voice-finalize route runs to transcode voice notes. Kept
+    // external so webpack never tries to bundle it, and the
+    // tracing includes make sure the binary itself lands in
+    // those routes' serverless output.
     serverComponentsExternalPackages: ['ffmpeg-static'],
     outputFileTracingIncludes: {
       '/api/live/highlight': ['./node_modules/ffmpeg-static/ffmpeg'],
+      '/api/chat/voice-finalize': ['./node_modules/ffmpeg-static/ffmpeg'],
     },
   },
   images: {
