@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ffmpegStatic from 'ffmpeg-static'
@@ -40,10 +40,31 @@ const FFMPEG = ffmpegStatic as unknown as string
 const BUCKET = 'chat-media'
 const PEAKS = 40
 
-function runFfmpeg(args: string[]): Promise<Buffer> {
+/** The traced ffmpeg binary can land in the serverless bundle
+ * without its execute bit. Copy it into the temp dir and mark
+ * it executable once per process, then always run the copy. */
+let ffmpegReady: Promise<string> | null = null
+function ffmpegPath(): Promise<string> {
+  if (!ffmpegReady) {
+    ffmpegReady = (async () => {
+      try {
+        const target = join(tmpdir(), 'intima-ffmpeg-bin')
+        await copyFile(FFMPEG, target)
+        await chmod(target, 0o755)
+        return target
+      } catch {
+        return FFMPEG
+      }
+    })()
+  }
+  return ffmpegReady
+}
+
+async function runFfmpeg(args: string[]): Promise<Buffer> {
+  const bin = await ffmpegPath()
   return new Promise((resolve, reject) => {
     execFile(
-      FFMPEG,
+      bin,
       args,
       { maxBuffer: 64 * 1024 * 1024 },
       (err, stdout) => {
@@ -206,7 +227,7 @@ export async function POST(req: Request) {
       await db.from('error_logs').insert({
         message: ('voice-finalize: ' + (err instanceof Error ? err.message : String(err))).slice(0, 900),
         route: '/api/chat/voice-finalize',
-        source: 'api',
+        source: 'server',
         user_id: user.id,
       })
     } catch {}
