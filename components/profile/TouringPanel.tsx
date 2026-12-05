@@ -83,7 +83,7 @@ export function TouringPanel() {
               <p className="flex items-center gap-1.5 text-sm text-charcoal">
                 <MapPin className="h-4 w-4 text-primary" />
                 <span className="font-medium">{t.city}</span>
-                <span className="text-neutral-500">{fmt(t.start_date)} – {fmt(t.end_date)}</span>
+                <span className="text-neutral-500">{fmt(t.start_date)} to {fmt(t.end_date)}</span>
               </p>
               <button onClick={() => remove(t.id)} aria-label="Remove tour" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-red-50 hover:text-red-500">
                 <Trash2 className="h-4 w-4" />

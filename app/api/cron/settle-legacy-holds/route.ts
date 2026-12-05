@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { withCronRun } from '@/lib/cron/runs';
 import {
   createClient as createServiceClient,
   type SupabaseClient,
@@ -362,7 +363,7 @@ async function authorized(req: NextRequest): Promise<boolean> {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   if (!(await authorized(req))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
@@ -373,3 +374,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Settle run failed' }, { status: 500 });
   }
 }
+
+// Cron health: every run is recorded in cron_runs (migration 112).
+export const POST = (req: NextRequest) =>
+  withCronRun('settle-legacy-holds', () => handlePOST(req));

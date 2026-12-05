@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { withCronRun } from '@/lib/cron/runs';
 import {
   createClient as createServiceClient,
   type SupabaseClient,
@@ -167,7 +168,7 @@ async function run() {
   return { expired, expiringNotified, refunded, purged };
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   if (!(await authorized(req))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
@@ -183,3 +184,7 @@ export async function POST(req: NextRequest) {
 export async function GET(req: NextRequest) {
   return POST(req);
 }
+
+// Cron health: every run is recorded in cron_runs (migration 112).
+export const POST = (req: NextRequest) =>
+  withCronRun('vetting', () => handlePOST(req));

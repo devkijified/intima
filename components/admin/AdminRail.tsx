@@ -146,7 +146,7 @@ export function AdminRail() {
                 {count > 0 && (
                   <span
                     aria-hidden
-                    className={`absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-bold ring-2 ${
+                    className={`absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] font-bold ring-2 ${
                       active ? 'bg-white text-primary ring-primary' : 'bg-primary text-white ring-white'
                     }`}
                   >

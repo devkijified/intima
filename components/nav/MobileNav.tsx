@@ -131,7 +131,7 @@ export function MobileNav({ variant = 'flow' }: { variant?: 'flow' | 'fixed' }) 
                 <span className="relative">
                   <Icon className="h-5 w-5" />
                   {label === 'Comics' && unseen > 0 && (
-                    <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#AC244D] px-1 text-[9px] font-bold text-white ring-2 ring-[#FDF9F6]">
+                    <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#AC244D] px-1 text-[11px] font-bold text-white ring-2 ring-[#FDF9F6]">
                       {formatCompactCount(unseen)}
                     </span>
                   )}

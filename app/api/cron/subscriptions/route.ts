@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { withCronRun } from '@/lib/cron/runs';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
 import { getSnapStanding, type SnapStanding } from '@/lib/snaps/rules';
@@ -36,7 +37,7 @@ import { getSnapStanding, type SnapStanding } from '@/lib/snaps/rules';
  * Auth: callers send `Authorization: Bearer <CRON_SECRET>`, same as
  * the other cron routes.
  */
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = req.headers.get('authorization');
   if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
@@ -221,3 +222,7 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({ renewed, lapsed, paused });
 }
+
+// Cron health: every run is recorded in cron_runs (migration 112).
+export const GET = (req: NextRequest) =>
+  withCronRun('subscriptions', () => handleGET(req));

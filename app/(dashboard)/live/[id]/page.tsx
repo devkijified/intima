@@ -332,7 +332,12 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
     () =>
       typeof document !== 'undefined' &&
       typeof HTMLCanvasElement !== 'undefined' &&
-      'captureStream' in HTMLCanvasElement.prototype
+      'captureStream' in HTMLCanvasElement.prototype &&
+      // iOS Safari's 2D canvas has no filter property: drawing
+      // with it is a no-op there, so the Soft glow control is
+      // hidden where it cannot work (same test as the effect).
+      typeof CanvasRenderingContext2D !== 'undefined' &&
+      'filter' in CanvasRenderingContext2D.prototype
   )
   const glowCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const glowVideoRef = useRef<HTMLVideoElement | null>(null)

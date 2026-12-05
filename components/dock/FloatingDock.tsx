@@ -126,7 +126,7 @@ function DockShell({
         <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 bg-gradient-to-b from-black/60 to-transparent p-2">
           <span className="flex min-w-0 items-center gap-1.5">
             {content.kind === 'live' && (
-              <span className="rounded bg-primary px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white">
+              <span className="rounded bg-primary px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
                 Live
               </span>
             )}

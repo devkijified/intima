@@ -764,7 +764,7 @@ export function RequestConnectionModal({
               )}
               <div>
                 <p className="font-semibold text-charcoal">{activeName}</p>
-                <p className="text-sm text-gray-500">Verified provider</p>
+                <p className="text-sm text-gray-500">Verified Companion</p>
               </div>
             </div>
 

@@ -28,6 +28,7 @@ import { RequestMeetup } from '@/components/meetups/RequestMeetup'
 import { evaluateEligibility, hasRequirements, type Eligibility } from '@/lib/connections/eligibility'
 import { companionShareLink, shareLink } from '@/lib/links'
 import { StoryViewer, type Story } from '@/components/stories/StoryViewer'
+import { resolveStoryList } from '@/lib/stories/media'
 import { SubscribeCard } from '@/components/social/SubscribeCard'
 import { PrivateSnaps } from '@/components/social/PrivateSnaps'
 import { PhotoWatermark } from '@/components/media/PhotoWatermark'
@@ -561,8 +562,13 @@ export default function ModelDetailPage() {
         firstUnseen = idx >= 0 ? idx : 0
       }
       if (live) setStoryStartIndex(firstUnseen)
+      // Bucket media (migration 112) resolves through the
+      // server route: locked stories this viewer may not open
+      // drop out, the rest swap their path for a signed URL.
+      const resolvedStoryRows = await resolveStoryList(visibleStoryRows)
+      if (!live) return
       setStories(
-        visibleStoryRows.map((s) => ({
+        resolvedStoryRows.map((s) => ({
           id: s.id,
           provider_id: s.provider_id,
           media_url: s.media_url,
@@ -876,7 +882,7 @@ export default function ModelDetailPage() {
             {tours.map((t: { city: string; start_date: string; end_date: string }, i: number) => (
               <span key={i} className="inline-flex items-center gap-1 rounded-full bg-gold/15 px-3 py-1 text-xs font-semibold text-charcoal">
                 <MapPin aria-hidden className="h-3 w-3 text-primary" />
-                In {t.city} · {new Date(t.start_date + 'T00:00:00').toLocaleDateString('en-NG', { month: 'short', day: 'numeric' })} – {new Date(t.end_date + 'T00:00:00').toLocaleDateString('en-NG', { month: 'short', day: 'numeric' })}
+                In {t.city} · {new Date(t.start_date + 'T00:00:00').toLocaleDateString('en-NG', { month: 'short', day: 'numeric' })} to {new Date(t.end_date + 'T00:00:00').toLocaleDateString('en-NG', { month: 'short', day: 'numeric' })}
               </span>
             ))}
           </div>

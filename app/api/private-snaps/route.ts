@@ -7,6 +7,7 @@ import {
   readSnapThresholds,
   type SnapStanding,
 } from '@/lib/snaps/rules';
+import { requireAdult, ageRequiredResponse } from '@/lib/auth/adult';
 
 /**
  * Private snaps: fan-only photo and video collections on a companion
@@ -169,6 +170,9 @@ export async function GET(req: NextRequest) {
     }
 
     if (detail && (isOwner || isSubscriber)) {
+      // The detail payload carries the paid media itself, so
+      // the adult check stands in front of it.
+      if (!user || !(await requireAdult(user.id))) return ageRequiredResponse();
       if (snaps.length === 0) {
         body.snaps = [];
       } else {

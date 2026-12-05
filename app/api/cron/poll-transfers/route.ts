@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { withCronRun } from '@/lib/cron/runs';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { google } from 'googleapis';
 
@@ -10,7 +11,7 @@ import { google } from 'googleapis';
  * Auth: Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`.
  * Gmail access via the refresh token stored by /admin/email-setup.
  */
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   try {
     const auth = req.headers.get('authorization');
     if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -129,3 +130,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Poller failed' }, { status: 500 });
   }
 }
+
+// Cron health: every run is recorded in cron_runs (migration 112).
+export const GET = (req: NextRequest) =>
+  withCronRun('poll-transfers', () => handleGET(req));

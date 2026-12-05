@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server';
 import { serviceDb } from '@/lib/supabase/service';
 import { MEETUP_COPY } from '@/lib/meetups/copy';
 import { scanMeetupText } from '@/lib/meetups/scan';
+import { CHAT_COPY } from '@/lib/content/copy';
+import { notifyNewMessage, type NewMessageKind } from '@/lib/chat/server';
 
 const MSG_COLS =
   'id, sender_id, body, created_at, media_url, media_type, ppv_price_coins, unlocked_by, view_once, read_at, delivered_at, edited_at, deleted_at, reply_to_id, reply_snapshot, media_duration_seconds';
@@ -18,11 +20,14 @@ const MSG_COLS =
  * writable rule (an active thread; a legacy thread inside its
  * grace window; a meetup thread whose meetup is confirmed or
  * active), the per member rate limit (8 messages per 10
- * seconds), the meetup restrictions (no locked media), then the
- * contact and solicitation scans. A solicitation hit in a
- * meetup thread is recorded as a safety incident when the
- * Phase 3 table exists, and logged on the server until then.
- * The write itself runs on the service client.
+ * seconds), the meetup restrictions (no locked media, no
+ * disappearing or view once messages, so the evidence survives
+ * for safety reports), then the contact and solicitation scans.
+ * Legacy threads run the same scans through the V2 scanner
+ * (scanMeetupText wraps it); the meetup-only restrictions and
+ * the solicitation incident record stay meetup-only. After the
+ * write, the other side is notified by notifyNewMessage with
+ * fixed push copy only.
  */
 export async function POST(req: NextRequest) {
   const supabase = createClient();
@@ -110,6 +115,11 @@ export async function POST(req: NextRequest) {
     if (body.ppvPriceCoins != null) {
       return NextResponse.json({ error: MEETUP_COPY.lockedNotAllowed }, { status: 400 });
     }
+    // Neither are disappearing or view once messages: what is
+    // said in a meetup thread must survive for safety reports.
+    if (body.expiresAt || body.viewOnce) {
+      return NextResponse.json({ error: CHAT_COPY.meetupEphemeral }, { status: 400 });
+    }
   }
 
   // Blocks close a meetup thread to both sides.
@@ -142,10 +152,9 @@ export async function POST(req: NextRequest) {
     if (!scan.clean) {
       if (scan.kind === 'solicitation') {
         if (isMeetup) {
-          // Phase 3's safety_incidents table: record the hit
-          // when it exists. Until that migration lands, the
-          // server log is the record; either way the message
-          // is refused and nothing is stored in the thread.
+          // Phase 3's safety_incidents table records the hit;
+          // either way the message is refused and nothing is
+          // stored in the thread.
           const { error: incidentError } = await svc.from('safety_incidents').insert({
             kind: 'solicitation',
             severity: 'normal',
@@ -191,5 +200,12 @@ export async function POST(req: NextRequest) {
   if (error || !row) {
     return NextResponse.json({ error: MEETUP_COPY.failed }, { status: 500 });
   }
+
+  // The push goes from here, never from the sender's tab, and
+  // carries fixed copy only (see notifyNewMessage).
+  const kind: NewMessageKind =
+    body.mediaType === 'audio' ? 'voice' : hasMedia ? 'photo' : 'text';
+  await notifyNewMessage(thread, user.id, kind);
+
   return NextResponse.json({ message: row });
 }

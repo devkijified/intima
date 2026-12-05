@@ -582,19 +582,19 @@ export function PrivateSnaps({
                         </span>
                         {/* Top-left: the top-right corner belongs to
                             the owner's 44px delete button. */}
-                        <span className="absolute left-1 top-1 rounded bg-black/55 px-1 py-0.5 text-[9px] font-medium text-white">
+                        <span className="absolute left-1 top-1 rounded bg-black/55 px-1 py-0.5 text-[11px] font-medium text-white">
                           VIDEO
                         </span>
                       </>
                     )}
                   </button>
                   {ownerView && snap.reviewStatus === 'pending' && (
-                    <span className="absolute bottom-1 right-1 rounded bg-gold px-1.5 py-0.5 text-[9px] font-bold text-charcoal">
+                    <span className="absolute bottom-1 right-1 rounded bg-gold px-1.5 py-0.5 text-[11px] font-bold text-charcoal">
                       IN REVIEW
                     </span>
                   )}
                   {ownerView && snap.reviewStatus === 'rejected' && (
-                    <span className="absolute bottom-1 right-1 rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                    <span className="absolute bottom-1 right-1 rounded bg-red-600 px-1.5 py-0.5 text-[11px] font-bold text-white">
                       REJECTED
                     </span>
                   )}

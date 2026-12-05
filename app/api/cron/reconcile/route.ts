@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { withCronRun } from '@/lib/cron/runs';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 
 /**
@@ -17,7 +18,7 @@ import { createClient as createServiceClient } from '@supabase/supabase-js';
  *
  * Auth: same as poll-transfers, Authorization Bearer CRON_SECRET.
  */
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   try {
     const auth = req.headers.get('authorization');
     if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -98,3 +99,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Reconcile failed' }, { status: 500 });
   }
 }
+
+// Cron health: every run is recorded in cron_runs (migration 112).
+export const GET = (req: NextRequest) =>
+  withCronRun('reconcile', () => handleGET(req));

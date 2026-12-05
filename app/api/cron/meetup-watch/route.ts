@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { withCronRun } from '@/lib/cron/runs';
 import { createClient as createServiceClient, type SupabaseClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
 import type { MeetupRow } from '@/lib/meetups/server';
@@ -279,7 +280,7 @@ async function authorized(req: NextRequest): Promise<boolean> {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   if (!(await authorized(req))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
@@ -291,7 +292,7 @@ export async function POST(req: NextRequest) {
   }
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   if (!(await authorized(req))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
@@ -302,3 +303,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Meetup watch run failed' }, { status: 500 });
   }
 }
+
+// Cron health: every run is recorded in cron_runs (migration 112).
+export const GET = (req: NextRequest) =>
+  withCronRun('meetup-watch', () => handleGET(req));
+export const POST = (req: NextRequest) =>
+  withCronRun('meetup-watch', () => handlePOST(req));

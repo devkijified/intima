@@ -1,15 +1,20 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Plus, Loader2, Trash2, Eye } from '@/lib/icons';
 import { HelpTip } from '@/components/ui/Tooltip';
 import { CONTACT_WARNING, scanForLeaks, leakWarning } from '@/lib/moderation/contactCheck';
+import { resolveStoryList } from '@/lib/stories/media';
+import { reencodeImage } from '@/lib/uploads/reencode';
 
 /**
- * Provider story manager: post a 24h story (photo/video URL + caption),
+ * Provider story manager: post a 24h story (photo/video + caption),
  * see active stories with view counts, delete.
- * Media hosting: paste a URL for now (same pattern as gallery).
+ * Media hosting: upload the file and it lands in the private
+ * story-media bucket (migration 112), served to viewers only
+ * through signed URLs from the server route; pasting an outside
+ * URL still works for public stories.
  */
 export function StoryManager() {
   const [stories, setStories] = useState<{ id: string; media_url: string; media_type: string; caption: string | null; created_at: string; is_subscribers_only: boolean; views: number }[]>([]);
@@ -18,6 +23,8 @@ export function StoryManager() {
   const [isVideo, setIsVideo] = useState(false);
   const [subscribersOnly, setSubscribersOnly] = useState(false);
   const [posting, setPosting] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [blockedMsg, setBlockedMsg] = useState('');
   const [loading, setLoading] = useState(true);
@@ -41,7 +48,9 @@ export function StoryManager() {
         return { ...s, views: count ?? 0 };
       })
     );
-    setStories(withViews);
+    // Her own bucket media resolves through the same server
+    // route viewers use (she passes as the owner).
+    setStories(await resolveStoryList(withViews));
     setLoading(false);
   };
 
@@ -82,6 +91,50 @@ export function StoryManager() {
     setStories((prev) => prev.filter((s) => s.id !== id));
   };
 
+  /**
+   * Upload the picked file into the private story-media bucket
+   * under the Companion's own folder (the bucket policies only
+   * allow that folder) and put the returned storage path in the
+   * URL field, so the normal post flow stores the path. Images
+   * are re-encoded before upload, like chat media.
+   */
+  const uploadStoryFile = async (file: File) => {
+    if (uploading) return;
+    setUploading(true);
+    try {
+      const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const isVideoFile = file.type.startsWith('video/');
+      const rand = Math.random().toString(36).slice(2, 8);
+      let body: Blob = file;
+      let ext = (file.name.split('.').pop() ?? 'jpg').toLowerCase();
+      if (!isVideoFile && file.type.startsWith('image/')) {
+        body = await reencodeImage(file);
+        ext =
+          body.type === 'image/png'
+            ? 'png'
+            : body.type === 'image/gif'
+              ? 'gif'
+              : 'jpg';
+      }
+      const path = `${user.id}/${Date.now()}-${rand}.${ext}`;
+      const { error } = await supabase.storage
+        .from('story-media')
+        .upload(path, body, { contentType: body.type || file.type, upsert: false });
+      if (error) {
+        alert('That file could not be uploaded. Please try again.');
+        return;
+      }
+      setIsVideo(isVideoFile);
+      setUrl(path);
+    } catch {
+      alert('That file could not be uploaded. Please try again.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
     <div className="card-luxe p-6">
       <h2 className="mb-1 font-display text-lg font-semibold tracking-tight text-charcoal">Stories</h2>
@@ -90,12 +143,36 @@ export function StoryManager() {
       </p>
 
       <div className="space-y-3">
-        <input
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="Photo or video URL"
-          className="w-full rounded-2xl border border-neutral-200 px-4 py-3 text-base outline-none focus:border-primary md:text-sm"
-        />
+        <div className="flex gap-2">
+          <input
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="Photo or video URL"
+            className="w-full rounded-2xl border border-neutral-200 px-4 py-3 text-base outline-none focus:border-primary md:text-sm"
+          />
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void uploadStoryFile(f);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={uploading}
+            className="shrink-0 rounded-2xl bg-neutral-100 px-4 py-3 text-sm font-semibold text-charcoal disabled:opacity-50"
+          >
+            {uploading ? 'Uploading…' : 'Upload'}
+          </button>
+        </div>
+        <p className="text-[11px] text-neutral-500">
+          Uploading keeps your story inside Intima, where fan club stories stay members only. A pasted link is public to anyone who has it.
+        </p>
         <input
           value={caption}
           onChange={(e) => setCaption(e.target.value)}

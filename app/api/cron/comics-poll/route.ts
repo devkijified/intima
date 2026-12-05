@@ -1,4 +1,5 @@
 import { type NextRequest, NextResponse } from 'next/server';
+import { withCronRun } from '@/lib/cron/runs';
 import { fetchFeed } from '@/lib/comics/rss';
 import { getComicFeeds, saveComicFeeds, importFeedItem } from '@/lib/comics/import';
 
@@ -7,7 +8,7 @@ import { getComicFeeds, saveComicFeeds, importFeedItem } from '@/lib/comics/impo
  * Called by the GitHub Action (daily, Hobby-safe). Guarded by CRON_SECRET.
  * Only import from feeds you own or are licensed to republish.
  */
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const secret = req.headers.get('x-cron-secret') ?? req.nextUrl.searchParams.get('secret');
   if (!process.env.CRON_SECRET || secret !== process.env.CRON_SECRET) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -38,3 +39,7 @@ export async function GET(req: NextRequest) {
   if (changed) await saveComicFeeds(feeds);
   return NextResponse.json({ ok: true, results });
 }
+
+// Cron health: every run is recorded in cron_runs (migration 112).
+export const GET = (req: NextRequest) =>
+  withCronRun('comics-poll', () => handleGET(req));

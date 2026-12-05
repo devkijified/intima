@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
 import { getSnapStanding, snapBlockCopy } from '@/lib/snaps/rules';
+import { requireAdult, ageRequiredResponse } from '@/lib/auth/adult';
 
 /**
  * Fan club subscriptions.
@@ -126,6 +127,8 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+
+    if (!(await requireAdult(user.id))) return ageRequiredResponse();
 
     const svc = service();
     const { data: provider } = await svc

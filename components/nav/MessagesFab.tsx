@@ -66,7 +66,7 @@ export function MessagesFab() {
     >
       <MessageCircle className="h-6 w-6" />
       {unread > 0 && (
-        <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#C9A84C] px-1 text-[10px] font-bold text-[#1A1A1A] ring-2 ring-[#FDF9F6]">
+        <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#C9A84C] px-1 text-[11px] font-bold text-[#1A1A1A] ring-2 ring-[#FDF9F6]">
           {formatCompactCount(unread)}
         </span>
       )}

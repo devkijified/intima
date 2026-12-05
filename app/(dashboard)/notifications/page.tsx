@@ -47,6 +47,11 @@ export default function NotificationsPage() {
   const [pushBusy, setPushBusy] = useState(false)
   const [pushMsg, setPushMsg] = useState<string | null>(null)
   const [iosInstallNeeded, setIosInstallNeeded] = useState(false)
+  // Hide previews (profiles.hide_previews, migration 112): on,
+  // a message push carries only fixed words, not even the
+  // sender's name. Default on.
+  const [hidePreviews, setHidePreviews] = useState(true)
+  const [hideBusy, setHideBusy] = useState(false)
   const supabase = createClient()
 
   async function load() {
@@ -55,6 +60,12 @@ export default function NotificationsPage() {
     const { data } = await supabase.from('notifications')
       .select('*').eq('user_id', user.id).order('created_at', { ascending: false }).limit(50)
     setNotifs((data ?? []) as Notif[])
+    const { data: prof } = await supabase
+      .from('profiles')
+      .select('hide_previews')
+      .eq('id', user.id)
+      .maybeSingle()
+    if (prof) setHidePreviews((prof as { hide_previews: boolean }).hide_previews)
     setLoading(false)
   }
 
@@ -121,6 +132,20 @@ export default function NotificationsPage() {
     setPushBusy(false)
   }
 
+  async function toggleHidePreviews() {
+    setHideBusy(true)
+    const next = !hidePreviews
+    const { data: { user } } = await supabase.auth.getUser()
+    if (user) {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ hide_previews: next })
+        .eq('id', user.id)
+      if (!error) setHidePreviews(next)
+    }
+    setHideBusy(false)
+  }
+
   const openNotif = async (n: Notif) => {
     if (!n.read) {
       await supabase.from('notifications').update({ read: true }).eq('id', n.id)
@@ -181,6 +206,24 @@ export default function NotificationsPage() {
           </button>
         )}
         {pushMsg && <p className="mt-2 text-xs text-neutral-500">{pushMsg}</p>}
+        <div className="mt-4 flex items-center gap-3 border-t border-black/[0.05] pt-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-charcoal">Hide previews</p>
+            <p className="mt-0.5 text-sm text-neutral-500">
+              {hidePreviews
+                ? 'On. A message alert says only "New message", with no name and no words from the chat.'
+                : 'Off. A message alert can show who sent it, never what they wrote.'}
+            </p>
+          </div>
+          <button
+            onClick={toggleHidePreviews}
+            disabled={hideBusy}
+            className={'shrink-0 rounded-full px-4 py-2 min-h-[44px] text-xs font-semibold transition-all disabled:opacity-50 ' +
+              (hidePreviews ? 'border border-neutral-300 text-charcoal hover:bg-neutral-50 active:scale-[0.98]' : 'btn-luxe')}
+          >
+            {hidePreviews ? 'Turn off' : 'Turn on'}
+          </button>
+        </div>
       </div>
 
       {notifs.length === 0 ? (

@@ -4,8 +4,13 @@
 //
 // v1 authorization: the caller must share an ACTIVE connection with every
 // target, in either direction (covers live_started from providers, plus
-// booking_message and incoming_call between connected pairs). System
-// events stay server-side only.
+// incoming_call between connected pairs). System events stay server-side
+// only.
+//
+// Chat messages are NOT notified through here any more: their copy is
+// fixed and server-chosen (notifyNewMessage in lib/chat/server, called
+// by /api/chat/send), so booking_message no longer accepts a client
+// title or body and is refused below.
 import { createClient } from '@/lib/supabase/server'
 import { notifyUsers } from '@/lib/push-server'
 import { NextResponse } from 'next/server'
@@ -14,7 +19,6 @@ const ALLOWED_TYPES = new Set([
   'live_started',
   'booking_request',
   'booking_accepted',
-  'booking_message',
   'new_review',
   'incoming_call',
 ])

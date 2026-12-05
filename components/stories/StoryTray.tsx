@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { StoryViewer, type Story } from './StoryViewer';
 import { Plus } from '@/lib/icons';
+import { resolveStoryList } from '@/lib/stories/media';
 
 interface TrayProvider {
   provider_id: string;
@@ -61,12 +62,19 @@ export function StoryTray() {
           }
         }
       }
-      const rows = allRows.filter(
+      const visibleRows = allRows.filter(
         (r) =>
           !(r as { is_subscribers_only?: boolean }).is_subscribers_only ||
           r.provider_id === user?.id ||
           subscribedProviders.has(r.provider_id)
       );
+
+      // Bucket media (migration 112) never renders from its
+      // storage path: the server route checks the audience and
+      // mints a short-lived signed URL, and a story it refuses
+      // drops out here.
+      const rows = await resolveStoryList(visibleRows);
+      if (!live) return;
 
       // Group by provider.
       const byProvider = new Map<string, typeof rows>();
