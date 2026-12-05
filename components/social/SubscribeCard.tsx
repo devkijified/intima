@@ -300,7 +300,7 @@ export function SubscribeCard({ providerId, providerName }: SubscribeCardProps) 
           )}
           {!sub.cancelled && !sub.grace && (
             <p className="mt-1 text-xs text-neutral-500">
-              Renews at {coinsWithNgn(priceCoins)} a month unless you cancel.
+              Renews at <CoinPrice coins={priceCoins} twinClassName="ml-1 text-neutral-400" /> a month unless you cancel.
             </p>
           )}
           {sub.isTrial && sub.trialEndsAt && (
@@ -465,7 +465,7 @@ export function SubscribeCard({ providerId, providerName }: SubscribeCardProps) 
           ) : (
             <>
               <p className="mt-2 text-sm text-charcoal">
-                Join the fan club for {coinsWithNgn(priceCoins)} a month
+                Join the fan club for <CoinPrice coins={priceCoins} twinClassName="ml-1 text-neutral-400" /> a month
               </p>
               <p className="mt-1 text-xs text-neutral-500">
                 Fan club members get a Fan badge in chat and access to subscribers only
@@ -511,7 +511,7 @@ export function SubscribeCard({ providerId, providerName }: SubscribeCardProps) 
                           <span
                             className={`block text-xs ${selected ? 'text-white/80' : 'text-neutral-400'}`}
                           >
-                            {coinsWithNgn(total)}
+                            <CoinPrice coins={total} twinClassName="ml-1 text-current opacity-70" />
                             {bundle && bundle.discountPct > 0
                               ? ` · ${POST_COPY.bundleSave(bundle.discountPct)}`
                               : ''}

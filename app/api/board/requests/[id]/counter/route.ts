@@ -102,7 +102,7 @@ export async function POST(
   await notifyUsers({
     userIds: [target.provider_id],
     type: 'board_response',
-    title: 'The client countered your offer',
+    title: 'A member countered your offer',
     body: `The client came back at ${formatCompactPrice(body.rate_ngn)}. Open the board to accept it or let it stand.`,
     link: '/board',
   }).catch(() => {});

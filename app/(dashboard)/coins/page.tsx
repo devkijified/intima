@@ -5,7 +5,8 @@ import { createClient } from '@/lib/supabase/client'
 import { getSetting } from '@/lib/settings/platformSettings'
 import { COIN_PACKAGES } from '@/lib/coins/packages'
 import { Coins, Loader2, Plus, History } from '@/lib/icons'
-import { coinsWithNgn, ngnForCoins } from '@/lib/utils/helpers'
+import { ngnForCoins } from '@/lib/utils/helpers'
+import { CoinPrice } from '@/components/ui/CoinPrice'
 import { HelpTip } from '@/components/ui/Tooltip'
 import { BUSINESS_COPY } from '@/lib/content/copy'
 import { ReferralCard } from '@/components/referrals/ReferralCard'
@@ -182,7 +183,7 @@ export default function CoinsPage() {
         ) : (
           <>
             <p className="mt-1 text-sm text-charcoal">
-              <span className="font-bold">{coinsWithNgn(referralCoins)}</span> earned from{' '}
+              <span className="font-bold"><CoinPrice coins={referralCoins} twinClassName="ml-1 text-neutral-400" /></span> earned from{' '}
               {referralCount} friend{referralCount === 1 ? '' : 's'} who joined through you.
             </p>
             <p className="mt-0.5 text-xs text-neutral-400">

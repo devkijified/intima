@@ -1,10 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CoinPrice } from '@/components/ui/CoinPrice'
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { Camera, Heart, Loader2, Share2, Trophy } from '@/lib/icons';
-import { coinsWithNgn, formatCompactCount } from '@/lib/utils/helpers';
+import { formatCompactCount } from '@/lib/utils/helpers';
 import { createClient } from '@/lib/supabase/client';
 import { Tooltip, HelpTip } from '@/components/ui/Tooltip';
 import { reencodeImage } from '@/lib/uploads/reencode';
@@ -252,7 +253,7 @@ export default function ContestPage() {
           <h1 className="font-display text-2xl font-semibold text-charcoal">{contest.title}</h1>
           {contest.theme && <p className="mt-0.5 text-sm text-neutral-500">{contest.theme}</p>}
           <p className="mt-1 text-xs text-neutral-500">
-            Prize: <span className="font-semibold text-charcoal">{coinsWithNgn(contest.prizeCoins)}</span>
+            Prize: <span className="font-semibold text-charcoal"><CoinPrice coins={contest.prizeCoins} twinClassName="ml-1 text-neutral-400" /></span>
             {contest.prizeSplit.length > 1 &&
               ` split ${contest.prizeSplit.map((p) => `${p}%`).join(' / ')}`}
             {' · '}

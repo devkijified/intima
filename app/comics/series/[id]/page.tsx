@@ -203,7 +203,7 @@ export default function ComicSeriesPage() {
           <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-gold">An Intima comic</p>
           <h1 className="mt-1 font-display text-4xl font-semibold tracking-tight text-white">{comic?.title ?? '…'}</h1>
           {comic && (
-            <span className={`mt-2 inline-block rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${(comic as any).story_status === 'completed' ? 'bg-white/20 text-white' : 'bg-[#C9A84C] text-charcoal'}`}>
+            <span className={`mt-2 inline-block rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider ${(comic as any).story_status === 'completed' ? 'bg-white/20 text-white' : 'bg-[#C9A84C] text-charcoal'}`}>
               {(comic as any).story_status === 'completed' ? 'Completed' : 'Ongoing'}
             </span>
           )}

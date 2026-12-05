@@ -273,7 +273,7 @@ export default function DashboardPage() {
                 </span>
               </div>
               <p className="font-display text-4xl font-semibold tracking-tight text-charcoal">{stats.reviews}</p>
-              <p className="mt-1 text-xs text-neutral-400">Verified client feedback</p>
+              <p className="mt-1 text-xs text-neutral-400">Verified member feedback</p>
             </div>
 
             <div className="card-luxe p-5 sm:p-6 transition-all duration-200 hover:shadow-lift">

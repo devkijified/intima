@@ -337,7 +337,7 @@ async function settle(
     userIds: [providerId],
     type: 'new_connection',
     title: 'New connection',
-    body: 'A client just connected with you. Say hello in Messages.',
+    body: 'A member just connected with you. Say hello in Messages.',
     link: '/bookings',
   }).catch(() => {});
 

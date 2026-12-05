@@ -284,7 +284,7 @@ export default function ConnectionCare({
             <span className="truncate">
               {viewerIsClient ? 'Your' : 'The'}{feeNgn ? ` ₦${feeNgn.toLocaleString()}` : ''} fee is protected until {fmtDateTime(disputeDeadline)}
             </span>
-            <HelpTip text="You have 24 hours from payment to open a dispute. Our team reviews both sides and decides on the connection fee only: it is either refunded to the client or released. The companion's own rate is never part of the dispute." />
+            <HelpTip text="You have 24 hours from payment to open a dispute. Our team reviews both sides and decides on the connection fee only: it is either refunded to the member or released. The companion's own rate is never part of the dispute." />
           </p>
           <button onClick={() => setShowDispute(true)} className="shrink-0 py-1 text-[11px] font-bold text-primary">
             Dispute

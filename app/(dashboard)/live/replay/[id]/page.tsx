@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { coinsWithNgn } from '@/lib/utils/helpers'
 import { useParams } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
@@ -313,7 +314,7 @@ export default function ReplayPage() {
                 <p className="mt-2 text-sm text-white/55">
                   {balance === null
                     ? 'Reading your balance...'
-                    : `You need ${shortBy.toLocaleString()} more coins for this replay.`}
+                    : `You need ${coinsWithNgn(shortBy)} more for this replay.`}
                 </p>
                 <Link
                   href="/coins"

@@ -33,6 +33,25 @@ export async function GET(req: NextRequest) {
       .eq('provider_id', providerId)
       .in('status', ['active', 'cancelled', 'grace']);
 
+    // The subscriber list of a Companion is membership data, not
+    // a public roster: only the Companion herself and her own
+    // current members may read it. Anyone else gets a refusal,
+    // and the badge surfaces that call this route treat a
+    // refusal as best effort and carry on without badges.
+    if (providerId !== user.id) {
+      const mine = ((rows ?? []) as { subscriber_id: string; status: string; current_period_end: string }[]).some(
+        (r) =>
+          r.subscriber_id === user.id &&
+          (r.status === 'active' ||
+            r.status === 'grace' ||
+            (r.status === 'cancelled' &&
+              new Date(r.current_period_end).getTime() > Date.now()))
+      );
+      if (!mine) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    }
+
     const now = Date.now();
     const ids = new Set<string>();
     for (const r of rows ?? []) {

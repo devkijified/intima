@@ -676,7 +676,7 @@ export default function ProfilePage() {
                   placeholder="Tell clients about yourself, your vibe, what to expect..."
                   maxLength={500}
                 />
-                <p className="mt-1 text-xs text-neutral-400">{form.bio.length}/500 · No phone numbers or social handles. Clients reach you through Intima.</p>
+                <p className="mt-1 text-xs text-neutral-400">{form.bio.length}/500 · No phone numbers or social handles. Members reach you through Intima.</p>
                 {bioWarning && (
                   <p className="mt-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
                     {bioWarning}
@@ -953,7 +953,7 @@ export default function ProfilePage() {
               </div>
               <p className="mt-1.5 text-xs text-neutral-400">
                 {customEntries.length} of {MAX_CUSTOM_SERVICES} added. Never add phone numbers or
-                social handles. Clients reach you through Intima.
+                social handles. Members reach you through Intima.
               </p>
               {customServiceMsg && (
                 <p className="mt-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -1085,7 +1085,7 @@ export default function ProfilePage() {
               </div>
               <p className="mt-1.5 text-xs text-neutral-400">
                 {form.vibes.length} of {MAX_VIBES} vibes. Never add phone numbers or social
-                handles. Clients reach you through Intima.
+                handles. Members reach you through Intima.
               </p>
               {customVibeMsg && (
                 <p className="mt-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">

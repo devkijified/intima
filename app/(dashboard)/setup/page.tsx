@@ -320,7 +320,7 @@ export default function SetupWizardPage() {
               <label className="text-xs font-semibold uppercase tracking-[0.12em] text-neutral-400">Display name</label>
               <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="The name clients will see"
                 className="mt-1.5 w-full rounded-2xl border border-neutral-200 bg-white px-4 py-3 text-base outline-none md:text-[15px] focus:border-primary" />
-              <p className="mt-1.5 text-xs text-neutral-400">No phone numbers or social handles. Clients reach you through Intima.</p>
+              <p className="mt-1.5 text-xs text-neutral-400">No phone numbers or social handles. Members reach you through Intima.</p>
             </div>
             <div>
               <label className="text-xs font-semibold uppercase tracking-[0.12em] text-neutral-400">Base city</label>
@@ -513,7 +513,7 @@ export default function SetupWizardPage() {
             {([
               ['none', "I can't travel", 'Clients only meet me in my base city.'],
               ['selected', 'I can travel to some cities', 'Pick the cities you can travel to.'],
-              ['nationwide', 'I can travel anywhere in Nigeria', 'Any client in Nigeria can book you to come over.'],
+              ['nationwide', 'I can travel anywhere in Nigeria', 'Any member in Nigeria can book you to come over.'],
             ] as const).map(([mode, title, sub]) => (
               <button key={mode} onClick={() => setTravelMode(mode)}
                 className={`card-luxe flex w-full items-start gap-3 p-4 text-left transition-all active:scale-[0.99] ${travelMode === mode ? 'ring-2 ring-primary' : ''}`}>
@@ -553,7 +553,7 @@ export default function SetupWizardPage() {
           <div className="card-luxe space-y-5 p-5">
             <label className="flex items-center justify-between gap-3">
               <span>
-                <span className="block text-sm font-semibold text-charcoal">Verified clients only</span>
+                <span className="block text-sm font-semibold text-charcoal">Verified members only</span>
                 <span className="block text-[13px] text-neutral-500">The client must have passed ID verification.</span>
               </span>
               <input type="checkbox" checked={reqVerified} onChange={(e) => setReqVerified(e.target.checked)} className="h-5 w-5 shrink-0 accent-[#AC244D]" />

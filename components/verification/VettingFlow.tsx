@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { CoinPrice } from '@/components/ui/CoinPrice'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { BadgeCheck, Camera, Clock, ShieldCheck, XCircle } from '@/lib/icons'
@@ -384,7 +385,18 @@ export function VettingFlow({ next }: { next?: string | null }) {
               disabled={busy !== ''}
               className="inline-flex min-h-[44px] w-full items-center justify-center rounded-full border border-neutral-300 px-6 py-2.5 text-sm font-medium text-charcoal disabled:opacity-60"
             >
-              {busy === 'coins' ? 'Paying...' : `Pay ${vetting.feeCoins.toLocaleString()} coins (₦${vetting.feeNgn.toLocaleString()})`}
+              {busy === 'coins' ? (
+                'Paying...'
+              ) : (
+                <>
+                  Pay{' '}
+                  <CoinPrice
+                    coins={vetting.feeCoins}
+                    className="ml-1"
+                    twinClassName="ml-1.5 text-neutral-400"
+                  />
+                </>
+              )}
             </button>
           </div>
         </div>

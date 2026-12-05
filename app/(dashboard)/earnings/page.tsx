@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { CoinPrice } from '@/components/ui/CoinPrice'
 import { createClient } from '@/lib/supabase/client'
 import { coinsWithNgn, ngnForCoins } from '@/lib/utils/helpers'
 import { Coins, Loader2, Banknote, Clock, CheckCircle2, XCircle } from '@/lib/icons'
@@ -165,7 +166,7 @@ export default function EarningsPage() {
           <span className="ml-2 text-base font-normal text-white/70">coins</span>
         </p>
         <p className="mt-1 text-xs text-white/60">
-          ≈ {ngnForCoins(balance ?? 0)} · Lifetime earned: {lifetime === null ? '…' : coinsWithNgn(lifetime)}
+          ≈ {ngnForCoins(balance ?? 0)} · Lifetime earned: {lifetime === null ? '…' : <CoinPrice coins={lifetime} twinClassName="ml-1 text-current opacity-70" />}
         </p>
       </div>
 

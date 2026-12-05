@@ -1,10 +1,11 @@
 'use client';
 
 import { PullToRefresh } from '@/components/shared/PullToRefresh'
+import { CoinPrice } from '@/components/ui/CoinPrice'
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Trophy } from '@/lib/icons';
-import { coinsWithNgn, formatCompactCount } from '@/lib/utils/helpers';
+import { formatCompactCount } from '@/lib/utils/helpers';
 
 interface ContestCard {
   id: string;
@@ -105,7 +106,7 @@ export default function PerksPage() {
             </div>
             <div className="mt-3 flex items-center gap-4 text-xs text-neutral-500">
               <span className="font-semibold text-charcoal">
-                Prize: {coinsWithNgn(c.prizeCoins)}
+                Prize: <CoinPrice coins={c.prizeCoins} twinClassName="ml-1 text-neutral-400" />
               </span>
               <span>{formatCompactCount(c.entryCount)} {c.entryCount === 1 ? 'entry' : 'entries'}</span>
               <span>

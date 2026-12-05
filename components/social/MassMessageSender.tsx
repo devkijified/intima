@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CoinPrice } from '@/components/ui/CoinPrice'
 import { createClient } from '@/lib/supabase/client';
 import { showToast } from '@/lib/toast';
-import { coinsWithNgn, formatCompactCount } from '@/lib/utils/helpers';
+import { formatCompactCount } from '@/lib/utils/helpers';
 import { HelpTip } from '@/components/ui/Tooltip';
 import { POST_COPY } from '@/lib/content/copy';
 import { ImageIcon, Loader2, Send } from '@/lib/icons';
@@ -288,7 +289,7 @@ export function MassMessageSender({ providerId }: { providerId: string }) {
                     {POST_COPY.massReportUnlocked}: {formatCompactCount(s.unlocked)}
                   </span>
                   <span>
-                    {POST_COPY.massReportEarned}: {coinsWithNgn(s.earnedCoins)}
+                    {POST_COPY.massReportEarned}: <CoinPrice coins={s.earnedCoins} twinClassName="ml-1 text-neutral-400" />
                   </span>
                 </p>
               </div>

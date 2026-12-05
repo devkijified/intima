@@ -372,7 +372,7 @@
 
   /* Small badge with a hairline gold ring for elite moments. */
   .badge-elite {
-    @apply inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-bold text-charcoal;
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold text-charcoal;
     background: linear-gradient(180deg, #E8D49E 0%, #C9A84C 100%);
     box-shadow: 0 4px 12px rgba(201, 168, 76, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.5);
   }

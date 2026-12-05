@@ -2284,7 +2284,7 @@ export default function ThreadPage() {
                               }`}
                             >
                               <span>{r.emoji}</span>
-                              {r.count > 1 && <span className="text-[10px] font-bold text-neutral-500">{r.count}</span>}
+                              {r.count > 1 && <span className="text-[11px] font-bold text-neutral-500">{r.count}</span>}
                             </button>
                           ))}
                         </div>
@@ -2492,7 +2492,7 @@ export default function ThreadPage() {
                 </div>
                 <p className="pt-4 text-xs leading-snug text-neutral-500">
                   {Number(ppvPrice) > 0
-                    ? <>Unlock price: <span className="font-semibold text-charcoal">{coinsWithNgn(Number(ppvPrice))}</span></>
+                    ? <>Unlock price: <span className="font-semibold text-charcoal"><CoinPrice coins={Number(ppvPrice)} twinClassName="ml-1 text-neutral-400" /></span></>
                     : 'Set the price the other person pays to open it.'}
                 </p>
               </div>

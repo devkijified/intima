@@ -567,7 +567,7 @@ export default function AdminComicsPage() {
                   <img src={img.url} alt="" loading="lazy" className="h-24 w-full object-cover" />
                   <span className="absolute inset-x-0 bottom-0 flex items-center gap-1.5 bg-black/55 px-2 py-1.5">
                     <input type="checkbox" checked={!!pageKeep[img.url]} onChange={(e) => setPageKeep({ ...pageKeep, [img.url]: e.target.checked })} className="h-4 w-4 shrink-0 accent-[#AC244D]" />
-                    <span className="truncate text-[10px] font-medium text-white">{img.keep ? 'Panel' : img.reason ?? 'Stray'}</span>
+                    <span className="truncate text-[11px] font-medium text-white">{img.keep ? 'Panel' : img.reason ?? 'Stray'}</span>
                   </span>
                 </label>
               ))}
@@ -618,7 +618,7 @@ export default function AdminComicsPage() {
             {comics.map((c) => (
               <span key={c.id} className="inline-flex min-h-[44px] max-w-full flex-wrap items-center gap-2 rounded-2xl bg-cream px-3 py-1.5 text-xs font-medium text-charcoal ring-1 ring-black/[0.05] sm:rounded-full">
                 <span className="min-w-0 truncate">{c.title} · {episodes.filter((e) => e.comic_id === c.id).length} episodes</span>
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${c.story_status === 'completed' ? 'bg-neutral-200 text-neutral-600' : 'bg-[#C9A84C]/25 text-[#8a6d2a]'}`}>
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${c.story_status === 'completed' ? 'bg-neutral-200 text-neutral-600' : 'bg-[#C9A84C]/25 text-[#8a6d2a]'}`}>
                   {c.story_status === 'completed' ? 'Completed' : 'Ongoing'}
                 </span>
                 <select

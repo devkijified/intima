@@ -79,7 +79,7 @@ export function TravelRequirementsPanel() {
         {([
           ['none', "I can't travel", 'Clients only meet me in my base city.'],
           ['selected', 'I can travel to some cities', 'Pick the cities below.'],
-          ['nationwide', 'I can travel anywhere in Nigeria', 'Any client in Nigeria can book you.'],
+          ['nationwide', 'I can travel anywhere in Nigeria', 'Any member in Nigeria can book you.'],
         ] as const).map(([mode, title, sub]) => (
           <button key={mode} onClick={() => setTravelMode(mode)}
             className={`flex w-full items-start gap-3 rounded-2xl p-3.5 text-left ring-1 transition-all active:scale-[0.99] ${travelMode === mode ? 'bg-primary-muted ring-primary/40' : 'bg-white ring-black/[0.06]'}`}>
@@ -117,7 +117,7 @@ export function TravelRequirementsPanel() {
 
       <div className="mt-4 space-y-5">
         <label className="flex items-center justify-between gap-3">
-          <span className="text-sm font-medium text-charcoal">Verified clients only</span>
+          <span className="text-sm font-medium text-charcoal">Verified members only</span>
           <input type="checkbox" checked={reqVerified} onChange={(e) => setReqVerified(e.target.checked)} className="h-5 w-5 accent-[#AC244D]" />
         </label>
         <div>

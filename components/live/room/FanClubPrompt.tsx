@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { Crown, X } from '@/lib/icons'
 import { CoinPrice } from '@/components/live/CoinPrice'
 import { LIVE_COPY } from '@/lib/live/copy'
+import { HelpTip } from '@/components/ui/Tooltip'
 import { showToast } from '@/lib/toast'
 
 /**
@@ -158,6 +159,7 @@ export function FanClubPrompt({
           <p className="flex min-w-0 items-center gap-2 font-display text-base font-bold text-white">
             <Crown className="h-5 w-5 shrink-0 text-gold" aria-hidden />
             <span className="truncate">Join {hostName}&rsquo;s fan club</span>
+            <HelpTip text={LIVE_COPY.fanClubHint} />
           </p>
           <button
             onClick={() => close('dismissed')}

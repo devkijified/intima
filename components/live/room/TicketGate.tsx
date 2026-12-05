@@ -1,12 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { coinsWithNgn } from '@/lib/utils/helpers'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { CoinPrice } from '@/components/live/CoinPrice'
 import { COIN_PACKAGES } from '@/lib/coins/packages'
 import { Ticket, ChevronLeft } from '@/lib/icons'
 import { LIVE_COPY } from '@/lib/live/copy'
+import { HelpTip } from '@/components/ui/Tooltip'
 
 /**
  * The ticket gate for a Ticketed Room: dark glass over the
@@ -241,6 +243,7 @@ export function TicketGate({
           <>
             <Ticket className="mx-auto h-10 w-10 text-champagne" />
             <h2 className="mt-3 font-display text-xl font-semibold text-white">{title}</h2>
+            <HelpTip text={LIVE_COPY.ticketHint} className="mt-1" />
             <p className="mt-1 text-sm text-white/65">
               {hostName} is live now. This room takes a ticket.
             </p>
@@ -277,7 +280,7 @@ export function TicketGate({
                 <p className="mt-2 text-sm text-white/55">
                   {balance === null
                     ? 'Reading your balance...'
-                    : `You need ${shortBy.toLocaleString()} more coins for this ticket.`}
+                    : `You need ${coinsWithNgn(shortBy)} more for this ticket.`}
                 </p>
                 <button
                   onClick={() => setView('packages')}

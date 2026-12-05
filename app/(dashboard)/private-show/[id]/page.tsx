@@ -843,13 +843,20 @@ export default function PrivateShowPage() {
             <div className="rounded-full bg-black/45 px-3 py-1.5 text-right backdrop-blur">
               <p className="text-sm font-bold leading-none tabular-nums">{formatClock(elapsed)}</p>
               <p className="mt-0.5 text-[11px] leading-none text-white/55">
-                {bill ? `${bill.coinsCharged.toLocaleString()} coins so far` : 'Starting...'}
+                {bill ? (
+                  <>
+                    <CoinPrice coins={bill.coinsCharged} className="text-[11px]" twinClassName="ml-1 text-white/50" />{' '}
+                    so far
+                  </>
+                ) : (
+                  'Starting...'
+                )}
               </p>
             </div>
             {!isHost && bill && (
               <div className="rounded-full bg-black/45 px-3 py-1.5 text-right backdrop-blur">
                 <p className="text-sm font-bold leading-none tabular-nums">
-                  {bill.balance.toLocaleString()} coins
+                  <CoinPrice coins={bill.balance} twinClassName="ml-1 text-white/50" />
                 </p>
                 <p className="mt-0.5 text-[11px] leading-none text-white/55">your balance</p>
               </div>

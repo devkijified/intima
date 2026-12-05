@@ -71,7 +71,7 @@ export function containsPhoneNumber(text: string): boolean {
 }
 
 export const CONTACT_WARNING =
-  'Contact details are not allowed in public posts. Clients reach you through Intima after paying the connection fee.';
+  'Contact details are not allowed in public posts. Members reach you through Intima, so there is no need to share them.';
 
 export function leakWarning(leaks: LeakType[]): string {
   const labels: Record<LeakType, string> = {

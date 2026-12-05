@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { CoinPrice } from '@/components/live/CoinPrice'
+import { coinsWithNgn } from '@/lib/utils/helpers'
 import { getSetting } from '@/lib/settings/platformSettings'
 import { Video } from '@/lib/icons'
 import { HelpTip } from '@/components/ui/Tooltip'
@@ -68,7 +69,7 @@ export function PrivateShowRateCard() {
     try {
       const rate = Math.round(parseInt(psRate || '0', 10)) || 0
       if (psEnabled && (rate < psMin || rate > psMax)) {
-        throw new Error(`Set a rate between ${psMin.toLocaleString()} and ${psMax.toLocaleString()} coins per minute.`)
+        throw new Error(`Set a rate between ${coinsWithNgn(psMin)} and ${coinsWithNgn(psMax)} per minute.`)
       }
       const res = await fetch('/api/private-show', {
         method: 'POST',
@@ -123,7 +124,7 @@ export function PrivateShowRateCard() {
         <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-sm text-white/45">
           <span>One minute costs</span>
           <CoinPrice coins={Math.max(0, parseInt(psRate || '0', 10)) || 0} className="text-sm font-semibold text-white" />
-          <span>· between {psMin.toLocaleString()} and {psMax.toLocaleString()} coins</span>
+          <span>· between {coinsWithNgn(psMin)} and {coinsWithNgn(psMax)}</span>
         </p>
       </div>
       <button type="button" onClick={savePrivateShows} disabled={psSaving}

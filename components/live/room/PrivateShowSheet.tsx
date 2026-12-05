@@ -6,6 +6,7 @@ import { Video, X } from '@/lib/icons'
 import { createClient } from '@/lib/supabase/client'
 import { CoinPrice } from '@/components/live/CoinPrice'
 import { LIVE_COPY } from '@/lib/live/copy'
+import { HelpTip } from '@/components/ui/Tooltip'
 
 /**
  * The private show offer inside a live room (Phase 4 wave 2,
@@ -192,7 +193,10 @@ export function PrivateShowSheet({
             </span>
           )}
           <div className="min-w-0 flex-1">
-            <p className="truncate font-display text-base font-bold text-white">Private show</p>
+            <p className="flex items-center gap-1 truncate font-display text-base font-bold text-white">
+              Private show
+              <HelpTip text={LIVE_COPY.privateShowHint} />
+            </p>
             <p className="truncate text-sm text-white/50">One to one with {hostName}</p>
           </div>
           <button

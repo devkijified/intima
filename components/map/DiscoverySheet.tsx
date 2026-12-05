@@ -258,7 +258,7 @@ export function DiscoverySheet({
                           ) : (
                             <span className="block text-xs text-white/45">Rate on request</span>
                           )}
-                          <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${p.available ? 'bg-green-500/15 text-green-400' : 'bg-white/10 text-white/50'}`}>
+                          <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ${p.available ? 'bg-green-500/15 text-green-400' : 'bg-white/10 text-white/50'}`}>
                             {p.available ? 'Available' : 'Away'}
                           </span>
                         </span>

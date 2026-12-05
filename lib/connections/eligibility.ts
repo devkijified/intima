@@ -70,7 +70,7 @@ export async function evaluateEligibility(
   if (req.req_verified_client) {
     checks.push({
       key: 'verified',
-      label: 'ID verified client',
+      label: 'ID verified member',
       ok: isVerified,
       have: isVerified ? 'You are verified' : 'You are not verified yet',
     });

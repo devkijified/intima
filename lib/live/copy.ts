@@ -54,6 +54,12 @@ export const LIVE_COPY = {
   skinSoftening: 'Skin softening',
   skinSofteningHint:
     'Softens the picture a little. It never changes the shape of a face or body.',
+  ticketHint:
+    'One ticket covers this live only. The price is in coins, taken from your balance, and there is no refund after you enter.',
+  privateShowHint:
+    'A private show is one to one and billed per minute in coins, with a 3 minute minimum to start. Either of you can end it at any time, and it is never recorded.',
+  fanClubHint:
+    'Membership is paid monthly in coins from your balance and renews on its own. Cancel anytime and you keep access until the month you paid for ends.',
   notEnoughCoins:
     'You do not have enough coins for this. Add coins to continue.',
   genericFailure: 'Something went wrong on our side. Please try again.',

@@ -326,7 +326,7 @@ function VideoSlide({ src, active }: { src: string; active: boolean }) {
           setReviews(
             data.map((r: any) => ({
               id: r.id,
-              author: 'Verified client',
+              author: 'Verified member',
               rating: r.rating,
               comment: r.comment ?? '',
               date: new Date(r.created_at).toLocaleDateString('en-NG', {
@@ -609,7 +609,7 @@ function VideoSlide({ src, active }: { src: string; active: boolean }) {
                       {formatCompactCount(Math.max(1, Math.round(provider.viewCount / Math.max(1, totalSlides))))}
                     </span>
                     {slide.kind === 'video' && (
-                      <span className="absolute right-1 top-1 rounded bg-black/55 px-1 py-0.5 text-[9px] font-medium text-white">
+                      <span className="absolute right-1 top-1 rounded bg-black/55 px-1 py-0.5 text-[11px] font-medium text-white">
                         VIDEO
                       </span>
                     )}

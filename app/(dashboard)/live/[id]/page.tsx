@@ -68,7 +68,7 @@ import { takeHandoffTracks } from '@/lib/live/mediaHandoff'
 import { ChevronUp, Crown, Eye, Flag, Gift, Heart, Radio, Send, Settings, ShareForward, ShieldAlert, X,
   PictureInPicture2, Smartphone, Smile, Mic, MicOff, Video, Volume2 } from '@/lib/icons'
 import EmojiPicker from '@/components/chat/EmojiPicker'
-import { formatCompactCount, ngnForCoins } from '@/lib/utils/helpers'
+import { formatCompactCount, coinsWithNgn } from '@/lib/utils/helpers'
 
 /* ---------------------------------- types --------------------------------- */
 
@@ -1489,7 +1489,7 @@ function LiveRoomView({ sessionId }: { sessionId?: string }) {
           pushMessage({
             id: `gift-${parsed.id ?? uid()}`,
             name: senderName,
-            body: `sent ${gift.name}${qty > 1 ? ` ×${qty}` : ''} · ${totalCoins.toLocaleString()} coins (${ngnForCoins(totalCoins)})`,
+            body: `sent ${gift.name}${qty > 1 ? ` ×${qty}` : ''} · ${coinsWithNgn(totalCoins)}`,
             mine: !!parsed.fromId && parsed.fromId === myIdRef.current,
             senderId: parsed.fromId,
             gift: true,

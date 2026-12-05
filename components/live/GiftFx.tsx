@@ -1,7 +1,7 @@
 'use client'
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from 'react'
-import { coinsWithNgn } from '@/lib/utils/helpers'
+import { CoinPrice } from '@/components/ui/CoinPrice'
 import { getSetting } from '@/lib/settings/platformSettings'
 import type { GiftAnimTier, GiftFxEvent } from './giftTypes'
 import GiftObjectIcon from './GiftObjectIcon'
@@ -555,7 +555,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
             >
               <SenderDisc name={burst.evt.senderName} className="h-7 w-7 text-[11px]" />
               <p className="font-display text-sm font-semibold text-white">
-                {burst.evt.senderName} <span className="font-normal text-white/75">sent {burst.evt.name}{burst.count > 1 ? ` ×${burst.count}` : ''} · {coinsWithNgn(burst.evt.coinCost)}</span>
+                {burst.evt.senderName} <span className="font-normal text-white/75">sent {burst.evt.name}{burst.count > 1 ? ` ×${burst.count}` : ''} · <CoinPrice coins={burst.evt.coinCost} twinClassName="ml-1 text-white/50" /></span>
               </p>
             </div>
           ) : (
@@ -565,7 +565,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
             >
               <SenderDisc name={burst.evt.senderName} />
               <p className="text-sm font-semibold text-white">
-                {burst.evt.senderName} <span className="font-normal text-white/80">sent {burst.evt.name}{burst.count > 1 ? ` ×${burst.count}` : ''} · {coinsWithNgn(burst.evt.coinCost)}</span>
+                {burst.evt.senderName} <span className="font-normal text-white/80">sent {burst.evt.name}{burst.count > 1 ? ` ×${burst.count}` : ''} · <CoinPrice coins={burst.evt.coinCost} twinClassName="ml-1 text-white/50" /></span>
               </p>
             </div>
           )}
@@ -585,7 +585,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
               <SenderDisc name={stage.evt.senderName} className="h-7 w-7 text-[11px]" />
               <p className="truncate font-display text-sm font-semibold text-white">
                 {stage.evt.senderName}{' '}
-                <span className="font-normal text-white/75">sent {stage.evt.name}{stage.count > 1 ? ` ×${stage.count}` : ''} · {coinsWithNgn(stage.evt.coinCost)}</span>
+                <span className="font-normal text-white/75">sent {stage.evt.name}{stage.count > 1 ? ` ×${stage.count}` : ''} · <CoinPrice coins={stage.evt.coinCost} twinClassName="ml-1 text-white/50" /></span>
               </p>
             </div>
           </div>
@@ -753,7 +753,7 @@ export const GiftFxLayer = forwardRef<GiftFxHandle, { myId: string | null }>(fun
                 animation: `giftfx-banner-down 0.4s ease-out 0.25s both, giftfx-fadeout 0.4s ease-in ${takeoverMs(take.evt, take.compressed) - 400}ms forwards`,
               }}
             >
-              {take.evt.senderName} sent a {take.evt.name.toUpperCase()}{take.count > 1 ? ` ×${take.count}` : ''} · {coinsWithNgn(take.evt.coinCost)}
+              {take.evt.senderName} sent a {take.evt.name.toUpperCase()}{take.count > 1 ? ` ×${take.count}` : ''} · <CoinPrice coins={take.evt.coinCost} twinClassName="ml-1 text-white/50" />
             </p>
           </div>
         </div>

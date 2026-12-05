@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { COIN_PACKAGES } from '@/lib/coins/packages'
 import { GIFT_CATEGORY_CHIPS, GIFT_CATEGORY_OF, type GiftCategoryKey } from '@/lib/gifts/categories'
-import { ngnForCoins } from '@/lib/utils/helpers'
 import { ChevronLeft, Star, X } from '@/lib/icons'
 import { useSheetDrag } from '@/lib/hooks/useSheetDrag'
 import { createClient } from '@/lib/supabase/client'
@@ -730,7 +729,7 @@ export function GiftPanel({
                 <span>
                   Combo ×{combo.count}
                   <span className="ml-2 font-normal text-white/80">
-                    {combo.totalCoins.toLocaleString()} coins ({ngnForCoins(combo.totalCoins)})
+                    <CoinPrice coins={combo.totalCoins} twinClassName="ml-1.5 text-white/50" />
                   </span>
                 </span>
               </button>

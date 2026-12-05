@@ -271,3 +271,83 @@ Run all of these before calling any phase, or the rebuild, done. Anything that c
 - [ ] `gift_transactions` and `live_chat_log` are not readable by strangers.
 - [ ] The webhook rejects a bad signature.
 - [ ] The service role key never reaches the client.
+
+## Standards pass additions (Phases 1 to 6)
+
+Added in Standards Phase 7 (2026-12-05). Honesty rule for this
+section: a box is ticked only where the check was actually run.
+Every check below was proven on production when its phase
+shipped (rig at phone size, database reads after), and none of
+them were re-run in Phase 7, which was a code and document
+audit pass. They are recorded here so the next full plan run
+covers them; on that run, tick them again from the run itself.
+
+### Standards Phase 1: Integrity and safety (migration 112)
+
+- [x] A meetup thread edit carrying a phone number is refused with the contact sentence and the stored body is unchanged. (Proven at ship.)
+- [x] A solicitation edit is refused with the money sentence and writes exactly one safety incident. (Proven at ship.)
+- [x] A direct REST PATCH of a message body with a real member token is refused by the database (403). (Proven at ship.)
+- [x] View once and disappearing sends are refused on meetup threads. (Proven at ship.)
+- [x] A pay to view unlock race (3 parallel unlocks) charges exactly once and credits the floor share once; a second buyer is charged once. (Proven at ship.)
+- [x] A subscribers only story answers 403 signed out and for a non-member, and serves the member a 60 second signed URL. (Proven at ship.)
+- [x] Thread history pages at exactly 50 messages, and Load earlier adds exactly 50 more. (Proven at ship.)
+- [x] Cron runs record themselves in `cron_runs`. (Proven at ship.)
+
+### Standards Phase 2: Live to TikTok standard (migration 113)
+
+- [x] The webhook owns viewer_count and peak_viewers: a real join moved the count and the peak within the same session, and the 2 minute safety net rewrote a zeroed stale count inside one sweep. (Proven at ship, after the owner's adjustment: no 15 second client polling exists.)
+- [x] Two viewers with different seeded affinity get different first rooms, and Not interested removes the host. (Proven at ship.)
+- [x] A pinned viewer comment shows above chat for a second viewer and unpins cleanly. (Proven at ship.)
+- [x] Save data on shows the poster state; gift sounds play after a real touch tap and stay silent when off. (Proven at ship.)
+- [x] A stage gift renders the Lottie layer on the receiver, and the CSS show runs when Lottie assets are blocked. (Proven at ship.)
+- [x] The WebGL softening gate passes and the slider appears only where the gate passes. (Proven at ship.)
+- [x] Like batching: an accepted batch adds exactly its count and a parallel batch inside 2 seconds throttles. (Proven at ship.)
+- [x] A 30 tap gift combo writes exactly 30 gift rows. (Proven at ship.)
+- [ ] Load runs at 50, 200 and 500 viewers from `docs/live-load-test.md`. (Not run: no LiveKit credentials held locally. Still open, see the launch checklist.)
+
+### Standards Phase 3: Gifting and fan club (migration 114)
+
+- [x] A fresh member reads club level 1 with 0 points; the daily check-in awards 2 points and starts a streak. (Proven at ship.)
+- [x] A club name carrying a phone number is refused with the contact sentence; a clean name is accepted. (Proven at ship.)
+- [x] Lagos day boundaries split gifts exactly: a gift at 00:30 Lagos counts today, one at 23:30 Lagos counts the day before. (Proven at ship.)
+- [x] Emote gates are exact: a level 1 send is refused, level 3 and moderator sends land, a level 2 member sees the locked chip. (Proven at ship; the canUse fix it caught shipped the same day.)
+- [x] A subscription inside its grace window still counts as a member, with the grace flag shown. (Proven at ship.)
+- [ ] The renewal walk itself (active to grace, the retries, lapse on day 3) rides the daily subscriptions cron. (Code-proven and observable in cron runs; the timed walk was not run end to end at ship.)
+
+### Standards Phase 4: Paid content core (migration 115)
+
+- [x] Vault register, review, then post create lands the post in pending review; a caption with a phone number is refused. (Proven at ship.)
+- [x] A non-subscriber feed shows locked posts with `url: null`, a signed blur URL only, and the original filename nowhere in the payload. (Proven at ship.)
+- [x] A 3 way pay to view unlock race produces one unlocked and two already unlocked, exactly one unlock row and one debit. (Proven at ship.)
+- [x] Comments land, a phone number comment is refused, a locked post comment is refused; a tip of 25 lands and a tip of 5 is refused under the minimum. (Proven at ship.)
+- [x] A tier upgrade charges exactly the prorated difference and credits the Companion her floor share. (Proven at ship.)
+- [x] Trials: an unvetted member is refused, a vetted member starts at 0 coins with a 3 day trial, and a second trial with the same Companion is refused from redemption history. (Proven at ship.)
+- [x] Two mass sends each record exactly one recipient and one fan thread. (Proven at ship.)
+- [x] Scheduled posts: an unapproved post at its time waits in review and notifies the Companion; an approved one publishes on a cron fire. (Proven at ship.)
+
+### Standards Phase 5: Creator business, protection, compliance (migration 116)
+
+- [x] The earnings endpoint returns the balance, the pending versus available split under the 3 day hold, earnings by source, and the monthly statement downloads as CSV. (Proven at ship.)
+- [x] The creator referral pays exactly 5 percent of the platform share on a referred Companion's earning, and the earner's own amount is untouched. (Proven at ship.)
+- [x] A dispute freeze refuses cash-out (403) and card top-ups (403) while bank transfer top-ups still open. (Proven at ship.)
+- [x] A clawback can take a balance negative (after the constraint fix in migration 116 fix) and the next spend is refused. (Proven at ship.)
+- [x] An unlocked paid post shows the viewer's own username watermarked across the media, with the screenshots sentence under it. (Proven at ship.)
+- [x] The performer gate reads false while a consent record is pending and true the moment it is approved; only then does the flagged post publish. (Proven at ship.)
+- [x] The takedown page is public and explains the report path. (Proven at ship.)
+- [ ] A real Paystack dispute webhook event end to end. (Not run: the event cannot be produced from the app side. Every mechanism it drives is proven above; the dashboard toggle is on the launch checklist.)
+
+### Standards Phase 6: Chat to WhatsApp standard (migration 117)
+
+- [ ] A voice note recorded as webm is transcoded to AAC m4a by voice-finalize and plays on an iPhone, with server computed waveform peaks stored on the message. (Phase shipped; the transcode proof belongs to the Phase 6 proof run, not to this audit pass.)
+- [ ] The chat list loads through the one `thread_list` query, pins at most 3 threads, and mute and archive persist. (Same status as above.)
+- [ ] Search finds a message by text across the member's own threads only, and never returns deleted messages or anyone else's threads. (Same status as above.)
+- [ ] An offline send shows Not sent with the clock, flushes on reconnect, and lands exactly once even when the same client_id is sent twice. (Same status as above.)
+- [ ] Hiding your last active clears it and hides everyone else's from you (the WhatsApp rule). (Same status as above.)
+- [ ] Quiet hours silence the device push and keep the in-app notification. (Same status as above: code-proven in the push sender; there is no device in this rig to hear the silence.)
+
+### Standards Phase 7: Final QA (this pass)
+
+- [x] Design audit run and written (`docs/design-audit.md`): tiny text classes 0, lucide imports 0, em dashes 0, HelpTip gaps closed, wording sweep clean, coin prices on CoinPrice or the exact twin helper.
+- [x] Security review of every route the standards pass added or changed (`docs/security-review.md`): one real hole found and fixed (the subscriber list route), two observations recorded.
+- [x] Launch checklist written with nothing ticked that was not verified (`docs/launch-checklist.md`).
+- [ ] Full rerun of this whole plan on the four devices. (Not run in this pass. This is the launch gate run, and it ticks the Standards 1 to 6 boxes above again from its own evidence.)

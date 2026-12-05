@@ -517,7 +517,7 @@ export default function ModelDetailPage() {
       setReviews(
         (reviewRows ?? []).map((r) => ({
           id: r.id,
-          author: 'Verified client',
+          author: 'Verified member',
           rating: r.rating,
           comment: r.comment ?? '',
           date: new Date(r.created_at).toLocaleDateString('en-NG', { day: 'numeric', month: 'short' }),
@@ -963,7 +963,7 @@ export default function ModelDetailPage() {
               {provider.reqVerified && (
                 <ReqRow
                   ok={eligibility ? eligibility.checks.find((c) => c.key === 'verified')?.ok : undefined}
-                  label="ID verified clients only"
+                  label="ID verified members only"
                   have={eligibility?.checks.find((c) => c.key === 'verified')?.have}
                 />
               )}
@@ -1250,7 +1250,7 @@ export default function ModelDetailPage() {
                   </span>
                   <PhotoWatermark username={provider.username} className="bottom-1 right-1" />
                   {slide.kind === 'video' && (
-                    <span className="absolute right-1 top-1 rounded bg-black/55 px-1 py-0.5 text-[9px] font-medium text-white">
+                    <span className="absolute right-1 top-1 rounded bg-black/55 px-1 py-0.5 text-[11px] font-medium text-white">
                       VIDEO
                     </span>
                   )}

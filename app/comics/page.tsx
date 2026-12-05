@@ -142,7 +142,7 @@ export default function ComicsPage() {
                     {isFresh(featured.latestAt) ? 'New episode out now' : 'Featured comic'}
                   </p>
                   <p className="mt-1 font-display text-3xl font-semibold tracking-tight text-white">{featured.title}</p>
-                  <span className={`mt-2 inline-block rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${featured.story_status === 'completed' ? 'bg-white/20 text-white' : 'bg-[#C9A84C] text-charcoal'}`}>
+                  <span className={`mt-2 inline-block rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider ${featured.story_status === 'completed' ? 'bg-white/20 text-white' : 'bg-[#C9A84C] text-charcoal'}`}>
                     {featured.story_status === 'completed' ? 'Completed' : 'Ongoing'}
                   </span>
                   {featured.synopsis && (
@@ -180,7 +180,7 @@ export default function ComicsPage() {
                 <div className="p-3.5">
                   <p className="flex items-center gap-2 truncate font-display text-[15px] font-semibold tracking-tight text-charcoal">
                     <span className="truncate">{s.title}</span>
-                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider ${s.story_status === 'completed' ? 'bg-neutral-200 text-neutral-500' : 'bg-[#C9A84C]/25 text-[#8a6d2a]'}`}>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider ${s.story_status === 'completed' ? 'bg-neutral-200 text-neutral-500' : 'bg-[#C9A84C]/25 text-[#8a6d2a]'}`}>
                       {s.story_status === 'completed' ? 'Completed' : 'Ongoing'}
                     </span>
                   </p>

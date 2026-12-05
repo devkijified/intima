@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { CoinPrice } from '@/components/ui/CoinPrice'
 import { createClient } from '@/lib/supabase/client';
 import { companionShareLink, referralLink, shareLink } from '@/lib/links';
 import { getSetting } from '@/lib/settings/platformSettings';
-import { coinsWithNgn } from '@/lib/utils/helpers';
 import { showToast } from '@/lib/toast';
 import { HelpTip } from '@/components/ui/Tooltip';
 import { Check, Copy, Share2 } from '@/lib/icons';
@@ -261,7 +261,7 @@ export function ReferralCard() {
       </div>
       <p className="mt-2 text-xs leading-relaxed text-neutral-500">
         You earn when a friend joins with your link and buys coins for the first time:{' '}
-        {coinsWithNgn(rewardCompanion)} if you are a companion, {coinsWithNgn(rewardClient)} as a client.
+        <CoinPrice coins={rewardCompanion} twinClassName="ml-1 text-neutral-400" /> if you are a Companion, <CoinPrice coins={rewardClient} twinClassName="ml-1 text-neutral-400" /> as a member.
       </p>
       {friends.length > 0 && (
         <div className="mt-3 space-y-1.5">
@@ -270,7 +270,7 @@ export function ReferralCard() {
               <span className="min-w-0 truncate text-charcoal">{f.name}</span>
               {f.paidCoins !== null ? (
                 <span className="shrink-0 font-semibold text-emerald-600">
-                  Reward paid · {coinsWithNgn(f.paidCoins)}
+                  Reward paid · <CoinPrice coins={f.paidCoins} twinClassName="ml-1 text-emerald-500" />
                 </span>
               ) : (
                 <span className="shrink-0 text-xs text-neutral-400">
