@@ -66,10 +66,10 @@ async function runFfmpeg(args: string[]): Promise<Buffer> {
     execFile(
       bin,
       args,
-      { maxBuffer: 64 * 1024 * 1024 },
+      { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' },
       (err, stdout) => {
         if (err) reject(err)
-        else resolve(stdout as unknown as Buffer)
+        else resolve(stdout as Buffer)
       },
     )
   })
