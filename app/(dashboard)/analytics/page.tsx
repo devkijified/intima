@@ -34,7 +34,7 @@ const STATUS_LABELS: Record<string, string> = {
   expired: 'Expired',
 }
 
-function deltaText(current: number, previous: number): { text: string; cls: string } {
+function deltaText(current: number, previous: number, coin = false): { text: string; cls: string } {
   if (previous === 0 && current === 0) {
     return { text: 'No change', cls: 'border-neutral-200 bg-neutral-50 text-neutral-500' }
   }
@@ -48,16 +48,19 @@ function deltaText(current: number, previous: number): { text: string; cls: stri
   }
   const arrow = diff > 0 ? '↑' : '↓'
   const signed = diff > 0 ? `+${diff}` : `${diff}`
+  const diffLabel = coin
+    ? `${signed} coins (₦${(Math.abs(diff) * 10).toLocaleString('en-NG')})`
+    : signed
   return {
-    text: `${arrow} ${Math.abs(pct)}% (${signed})`,
+    text: `${arrow} ${Math.abs(pct)}% (${diffLabel})`,
     cls: diff > 0
       ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
       : 'border-red-200 bg-red-50 text-red-600',
   }
 }
 
-function DeltaChip({ current, previous }: { current: number; previous: number }) {
-  const d = deltaText(current, previous)
+function DeltaChip({ current, previous, coin = false }: { current: number; previous: number; coin?: boolean }) {
+  const d = deltaText(current, previous, coin)
   return (
     <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium ${d.cls}`}>
       {d.text}
@@ -243,7 +246,7 @@ export default function AnalyticsPage() {
           previous={coinsWithNgn(previous.giftCoins)}
         >
           <div className="mt-3 flex items-center justify-between gap-2">
-            <DeltaChip current={current.giftCoins} previous={previous.giftCoins} />
+            <DeltaChip current={current.giftCoins} previous={previous.giftCoins} coin />
             <span className="text-xs text-neutral-400">Gift earnings for each period, in coins with the naira twin</span>
           </div>
         </MetricCard>
