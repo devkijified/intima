@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import Script from 'next/script';
 import { BUSINESS_COPY } from '@/lib/content/copy';
 import { REPORT_REASONS } from '@/components/content/ReportSheet';
 import { Flag, Loader2 } from '@/lib/icons';
@@ -14,7 +15,35 @@ import { Flag, Loader2 } from '@/lib/icons';
  * report actions. Signed-out reporters give a locator (a link or
  * the Companion's username) instead of a content id, plus an
  * email if they want a reply.
+ *
+ * Bot check (owner decision, 2026-12-06): when
+ * NEXT_PUBLIC_TURNSTILE_SITE_KEY is set, the form renders a
+ * Cloudflare Turnstile widget and sends its token with the
+ * report; the route verifies it. With no key set the widget
+ * never renders and the form works as before, so local and
+ * preview deploys do not break.
  */
+
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+
+interface TurnstileApi {
+  render: (
+    el: HTMLElement,
+    opts: {
+      sitekey: string;
+      callback: (token: string) => void;
+      'expired-callback'?: () => void;
+      'error-callback'?: () => void;
+    }
+  ) => string;
+  reset: (id?: string) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
 
 const TARGET_TYPES: Array<{ value: string; label: string }> = [
   { value: 'post', label: 'A post' },
@@ -32,6 +61,38 @@ export default function TakedownPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sent, setSent] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const turnstileBoxRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetRef = useRef<string | null>(null);
+
+  const renderTurnstile = () => {
+    if (!TURNSTILE_SITE_KEY || !window.turnstile || !turnstileBoxRef.current) return;
+    if (turnstileWidgetRef.current !== null) return;
+    turnstileWidgetRef.current = window.turnstile.render(turnstileBoxRef.current, {
+      sitekey: TURNSTILE_SITE_KEY,
+      callback: (t: string) => setTurnstileToken(t),
+      'expired-callback': () => setTurnstileToken(''),
+      'error-callback': () => setTurnstileToken(''),
+    });
+  };
+
+  // Covers a revisit where the script was already loaded before
+  // this page mounted; the Script onLoad covers the first visit.
+  useEffect(() => {
+    renderTurnstile();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const resetTurnstile = () => {
+    setTurnstileToken('');
+    if (window.turnstile && turnstileWidgetRef.current !== null) {
+      try {
+        window.turnstile.reset(turnstileWidgetRef.current);
+      } catch {
+        // A fresh token comes from the next render instead.
+      }
+    }
+  };
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -48,6 +109,7 @@ export default function TakedownPage() {
           reason,
           details,
           contactEmail: email,
+          turnstileToken,
         }),
       });
       const j = await res.json().catch(() => ({}));
@@ -55,6 +117,9 @@ export default function TakedownPage() {
       setSent(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Your report could not be sent.');
+      // Turnstile tokens are single use: a failed send needs a
+      // fresh check before the next try.
+      resetTurnstile();
     } finally {
       setBusy(false);
     }
@@ -159,10 +224,21 @@ export default function TakedownPage() {
             />
           </label>
 
+          {TURNSTILE_SITE_KEY && (
+            <>
+              <Script
+                src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+                strategy="afterInteractive"
+                onLoad={renderTurnstile}
+              />
+              <div ref={turnstileBoxRef} className="mt-4" />
+            </>
+          )}
+
           {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
           <button
             type="submit"
-            disabled={busy || !reason || !targetRef.trim()}
+            disabled={busy || !reason || !targetRef.trim() || (!!TURNSTILE_SITE_KEY && !turnstileToken)}
             className="mt-5 flex w-full items-center justify-center gap-2 rounded-full bg-primary py-3.5 text-sm font-bold text-white disabled:opacity-60"
             style={{ touchAction: 'manipulation' }}
           >

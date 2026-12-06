@@ -45,12 +45,14 @@ page must work signed out. Target type and reason are closed
 enums; the target id, the free-text details and the contact
 email are length capped, and every member-typed field runs
 `scanForLeaksV2` before the insert. A signed-in reporter is
-recorded from the session, never from the body. Observation,
-not fixed: the route has no rate limit, so a determined sender
-could fill the admin queue with junk reports. There is no
-rate limit helper for public routes in the repo today; adding
-one is a product decision for the parent, and the queue is
-admin-only to read, so nothing leaks meanwhile.
+recorded from the session, never from the body. Hardened on
+2026-12-06 by the owner's decision: anonymous filings are
+rate limited per IP (5 per hour, 20 per day, counted in the
+rate_limits table, migration 118) and carry a Cloudflare
+Turnstile check whenever the Turnstile keys are set; signed
+in members skip both because their reports are accountable
+through reporter_id. The route stays public by design, since
+rights holders are not members.
 
 ### /api/performers (Phase 5)
 Session on every method. Filing a record first proves the
@@ -169,12 +171,18 @@ client claims.
   access check for that replay.
 - Admin review queues (posts and snaps): 3600 seconds, behind
   the admin gate, for review work only.
-- Chat media (`app/api/chat/media-urls/route.ts`): 3600
-  seconds, thread participants only. This is the one known
-  exception to the 60 second paid rule, kept deliberately in
-  Phase 5 because a 60 second TTL breaks images mid-scroll in
-  long thread views; it is flagged in the launch checklist
-  for the owner's call, not silently normalised here.
+- Chat media (`app/api/chat/media-urls/route.ts`): 600
+  seconds, thread participants only. This was the one known
+  exception to the 60 second paid rule in Phase 5 (kept at
+  3600 seconds because a short TTL broke images mid-scroll in
+  long thread views). The owner closed the exception on
+  2026-12-06: the TTL is now 600 seconds, and the thread UI
+  re-signs instead of ever showing dead media. The resolver in
+  `components/chat/MediaImage.tsx` treats a cached URL as
+  stale at 8 minutes, media elements re-sign on a load error,
+  and the thread page refreshes any media bubble that scrolls
+  back into view with a stale URL, so a signed URL never sits
+  expired while someone reads the thread.
 - Dispute evidence in ConnectionCare and the admin disputes
   route signs at 3600 seconds for the signed-in parties and
   admins respectively; both check the caller before signing.
@@ -193,7 +201,9 @@ secret is the check, and it runs before any service use.
 ## Result
 
 One real hole found and fixed (Finding 1). Two observations
-recorded for the parent (the public report route's missing
-rate limit, and voice finalize holding one file in memory,
-bounded by the bucket limit). Everything else in scope checked
-clean against the six checks.
+recorded for the parent at the time (the public report
+route's missing rate limit, since closed on 2026-12-06 with
+the per IP limit and Turnstile check described above, and
+voice finalize holding one file in memory, bounded by the
+bucket limit). Everything else in scope checked clean against
+the six checks.

@@ -35,19 +35,34 @@ a checklist item.
 
 ## Cron health
 
-- [ ] Every cron job green on recent runs. A fresh read was
-  taken on 2026-12-05 after Phase 7 shipped, and it is NOT
-  green. The pg_cron jobs that record here are healthy:
-  live-reminders (273 runs in 24 hours, 0 failed),
-  meetup-watch (55, 0) and posts (26, 0). The GitHub Actions
-  jobs are failing: subscriptions (18 of 18 failed, "Run
-  threw an error"), disputes (18 of 18), reconcile (18 of
-  18, HTTP 500), comics-poll (17 of 17), affinity (15 of 15)
-  and poll-transfers (17 of 18, HTTP 500). The subscriptions
-  failure is the serious one: renewals, grace retries and
-  trial reminders ride that job. This needs a diagnosis and
-  a green 24 hours before launch; nobody ticks this from
-  code alone.
+- [ ] Every cron job green on recent runs. Diagnosed on
+  2026-12-06. Before: affinity 0 ok of 16 runs, comics-poll
+  0 of 18, disputes 0 of 19, reconcile 0 of 19,
+  subscriptions 0 of 19, poll-transfers 2 of 20, while
+  live-reminders, meetup-watch and posts were always green.
+  The GitHub Actions jobs themselves were never failing:
+  their scheduled runs succeeded throughout (sweeps run 49
+  on 2026-12-05, runs 50, 51 and 52 hand-triggered on
+  2026-12-06, poll-comics 46, poll-transfers 187, all
+  green). Every red row came from one unidentified caller
+  that swept all six routes between 17:14 and 21:53 UTC on
+  2026-12-05 and has not called since; its calls never
+  reached Vercel's request logs, so its error text cannot
+  be recovered and its identity is recorded as unknown, not
+  guessed. After: the latest recorded run of every job is
+  ok (2026-12-06, 05:40 WAT), the subscriptions machinery
+  was proven with fixtures (one renewal charged and
+  settled, one failed charge entered grace and recovered
+  on the next sweep after a top-up, one trial reminder
+  sent and stamped, all ledger rows and notifications
+  read back), reconcile's three mismatches were fixture
+  accounts whose baselines were re-based to their verified
+  balances, and a failure alert now fires after 2
+  consecutive failures of any job (admin notification plus
+  an error log row; email stays blocked by the Brevo item
+  below). Still open before this box can be ticked: one
+  full 24 hours with every job green, including a daily
+  sweeps run on schedule rather than by hand.
 
 ## Payments
 

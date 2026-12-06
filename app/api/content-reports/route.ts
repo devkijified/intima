@@ -13,7 +13,93 @@ import { scanForLeaksV2 } from '@/lib/moderation/contactCheck';
  * admin content queue. Member-typed fields run the leak scan, and
  * the free-text fields are capped short: a report is a pointer
  * for the review team, not a message channel.
+ *
+ * Public hardening (owner decision, 2026-12-06): anonymous
+ * filings carry a per IP rate limit (5 per hour, 20 per day,
+ * counted in the rate_limits table, migration 118) and, when the
+ * Turnstile keys are set, a Cloudflare Turnstile check. Signed
+ * in members skip both: their reports are already accountable
+ * through reporter_id. With no Turnstile keys set (local and
+ * preview deploys) the check is skipped entirely.
  */
+
+const RATE_BUCKET = 'content_reports';
+const RATE_PER_HOUR = 5;
+const RATE_PER_DAY = 20;
+
+function clientIp(req: NextRequest): string {
+  const forwardedFor = req.headers.get('x-forwarded-for');
+  return (
+    forwardedFor?.split(',')[0]?.trim() ||
+    req.headers.get('x-real-ip')?.trim() ||
+    'unknown'
+  );
+}
+
+type ServiceClient = ReturnType<typeof service>;
+
+/** Count this IP's accepted anonymous filings inside both windows. */
+async function anonymousReportCounts(
+  svc: ServiceClient,
+  ip: string
+): Promise<{ hour: number; day: number }> {
+  const now = Date.now();
+  const hourAgo = new Date(now - 60 * 60 * 1000).toISOString();
+  const dayAgo = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+  const { count: day } = await svc
+    .from('rate_limits')
+    .select('id', { count: 'exact', head: true })
+    .eq('bucket', RATE_BUCKET)
+    .eq('identity', ip)
+    .gte('created_at', dayAgo);
+  const { count: hour } = await svc
+    .from('rate_limits')
+    .select('id', { count: 'exact', head: true })
+    .eq('bucket', RATE_BUCKET)
+    .eq('identity', ip)
+    .gte('created_at', hourAgo);
+  return { hour: hour ?? 0, day: day ?? 0 };
+}
+
+/** Record one accepted anonymous filing and prune stale rows. */
+async function recordAnonymousReport(svc: ServiceClient, ip: string): Promise<void> {
+  await svc.from('rate_limits').insert({ bucket: RATE_BUCKET, identity: ip });
+  const stale = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+  await svc
+    .from('rate_limits')
+    .delete()
+    .eq('bucket', RATE_BUCKET)
+    .eq('identity', ip)
+    .lt('created_at', stale);
+}
+
+/**
+ * Verify a Turnstile token with Cloudflare. Returns true when
+ * verification is not configured (no secret key), so deploys
+ * without keys keep working; when the secret exists, a missing
+ * or failed token is false.
+ */
+async function turnstileOk(token: unknown, ip: string): Promise<boolean> {
+  const secret = process.env.TURNSTILE_SECRET_KEY;
+  if (!secret) return true;
+  if (typeof token !== 'string' || !token) return false;
+  try {
+    const form = new URLSearchParams();
+    form.set('secret', secret);
+    form.set('response', token);
+    if (ip && ip !== 'unknown') form.set('remoteip', ip);
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+    if (!res.ok) return false;
+    const j = (await res.json()) as { success?: boolean };
+    return j.success === true;
+  } catch {
+    return false;
+  }
+}
 
 const TARGET_TYPES = ['post', 'vault_item', 'story', 'comment'] as const;
 type TargetType = (typeof TARGET_TYPES)[number];
@@ -89,6 +175,31 @@ export async function POST(req: NextRequest) {
   } = await supabase.auth.getUser();
 
   const svc = service();
+  const ip = clientIp(req);
+  if (!user) {
+    // Anonymous (public takedown) filings: rate limit first,
+    // then the Turnstile check when it is configured.
+    const counts = await anonymousReportCounts(svc, ip);
+    if (counts.hour >= RATE_PER_HOUR || counts.day >= RATE_PER_DAY) {
+      return NextResponse.json(
+        {
+          error:
+            'You have sent a lot of reports in a short time. Please wait a while and try again.',
+          code: 'rate_limited',
+        },
+        { status: 429 }
+      );
+    }
+    if (!(await turnstileOk(body.turnstileToken, ip))) {
+      return NextResponse.json(
+        {
+          error: 'Please complete the quick check that you are a person, then send again.',
+          code: 'turnstile_failed',
+        },
+        { status: 400 }
+      );
+    }
+  }
   // Resolve the content owner so the admin queue can act without
   // a second lookup. A missing target is still recorded: the
   // report itself is the evidence pointer.
@@ -153,6 +264,15 @@ export async function POST(req: NextRequest) {
       { error: 'Your report could not be sent. Please try again.' },
       { status: 500 }
     );
+  }
+  if (!user) {
+    // Count the filing against the anonymous rate limit. Best
+    // effort: a counter write must not fail a report that landed.
+    try {
+      await recordAnonymousReport(svc, ip);
+    } catch {
+      // The report is filed; only the counter missed this one.
+    }
   }
   return NextResponse.json({ ok: true });
 }

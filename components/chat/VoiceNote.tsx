@@ -66,6 +66,7 @@ export default function VoiceNote({
   onPlayed,
   waveform,
   onTranscodeRetry,
+  onResign,
 }: {
   src?: string | null
   durationSeconds?: number | null
@@ -74,6 +75,7 @@ export default function VoiceNote({
   onPlayed?: () => void
   waveform?: number[] | null
   onTranscodeRetry?: () => Promise<boolean>
+  onResign?: () => void
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
@@ -88,13 +90,27 @@ export default function VoiceNote({
     if (durationSeconds && durationSeconds > 0) setTotal(durationSeconds)
   }, [durationSeconds])
 
+  // Signed URLs live 600 seconds: if the device can play this
+  // format but the file will not load, the signature has most
+  // likely expired, so ask the thread for a fresh URL, once per
+  // src, instead of sitting silent.
+  const resignedForRef = useRef<string | null>(null)
+
   // A fresh src (a signed URL refresh, or the m4a path after a
   // conversion) earns a fresh playability check.
   useEffect(() => {
     setCannotPlay(false)
     setConvertFailed(false)
+    resignedForRef.current = null
     if (src) setCannotPlay(!deviceCanPlay(src))
   }, [src])
+
+  const tryResign = () => {
+    if (!src || !onResign) return
+    if (resignedForRef.current === src) return
+    resignedForRef.current = src
+    onResign()
+  }
 
   const bars = useMemo(() => {
     if (waveform && waveform.length > 0) {
@@ -121,6 +137,7 @@ export default function VoiceNote({
     void a.play().catch(() => {
       setPlaying(false)
       if (!deviceCanPlay(src)) setCannotPlay(true)
+      else tryResign()
     })
   }
 
@@ -185,6 +202,7 @@ export default function VoiceNote({
         }}
         onError={() => {
           if (!deviceCanPlay(src)) setCannotPlay(true)
+          else tryResign()
         }}
         onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => {

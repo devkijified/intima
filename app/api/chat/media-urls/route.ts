@@ -7,6 +7,14 @@ import { createClient as createServiceClient } from '@supabase/supabase-js';
  * media stored in the private 'chat-media' bucket (migration 052).
  * Body: { messageIds: string[] }.
  *
+ * URLs are signed at 600 seconds (owner decision, 2026-12-06,
+ * closing the Phase 5 exception that kept chat at 3600). The
+ * thread UI re-signs instead of ever showing dead media: the
+ * resolver in components/chat/MediaImage.tsx treats a URL as
+ * stale at 8 minutes, refreshes media that scrolls back into
+ * view, and re-signs on a load error, so a signed URL never
+ * sits expired while someone reads the thread.
+ *
  * A URL is minted only when the caller belongs to the message's
  * connection AND one of these holds:
  *   - the caller sent the message, or
@@ -69,7 +77,7 @@ export async function POST(req: NextRequest) {
 
   const { data: signed } = await svc.storage
     .from('chat-media')
-    .createSignedUrls([...allowed.values()], 3600);
+    .createSignedUrls([...allowed.values()], 600);
   const urlByPath = new Map<string, string>();
   for (const s of signed ?? []) {
     if (s.path && s.signedUrl && !s.error) urlByPath.set(s.path, s.signedUrl);

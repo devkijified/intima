@@ -21,9 +21,18 @@ import { Tooltip } from '@/components/ui/Tooltip'
  * message id lands in unlockedLocally and the next request for it
  * is allowed to succeed, so callers bump a retry counter to
  * re-resolve after unlocking.
+ *
+ * Re-signing (owner decision, 2026-12-06): the server signs at
+ * 600 seconds. A cached URL counts as fresh for 8 minutes, which
+ * leaves a 2 minute margin before it dies. Media never sits
+ * broken while someone reads: useMediaUrlWithResign hands back
+ * a resign callback for load errors, and the thread page
+ * refreshes any media whose URL has gone stale when its bubble
+ * scrolls back into view (mediaUrlStale plus a forced
+ * resolveMediaUrls). No polling loop anywhere.
  */
 
-const SIGNED_TTL_MS = 55 * 60 * 1000
+const SIGNED_FRESH_MS = 8 * 60 * 1000
 
 const cache = new Map<string, { url: string; at: number }>()
 const pending = new Map<string, Promise<string | null>>()
@@ -59,7 +68,7 @@ async function requestSigned(messageId: string): Promise<string | null> {
 
 function fetchOne(messageId: string, force: boolean): Promise<string | null> {
   const hit = cache.get(messageId)
-  if (!force && hit && Date.now() - hit.at < SIGNED_TTL_MS) {
+  if (!force && hit && Date.now() - hit.at < SIGNED_FRESH_MS) {
     return Promise.resolve(hit.url)
   }
   const inFlight = pending.get(messageId)
@@ -71,15 +80,21 @@ function fetchOne(messageId: string, force: boolean): Promise<string | null> {
   return p
 }
 
-/** Batch resolve for thread load. Returns message id to signed URL. */
+/**
+ * Batch resolve for thread load. Returns message id to signed URL.
+ * With force, cached URLs are re-signed even when still fresh:
+ * the thread page uses that for media scrolling back into view
+ * with a stale URL, and for load-error recovery.
+ */
 export async function resolveMediaUrls(
-  messageIds: string[]
+  messageIds: string[],
+  force = false
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {}
   const need: string[] = []
   for (const id of messageIds) {
     const hit = cache.get(id)
-    if (hit && Date.now() - hit.at < SIGNED_TTL_MS) out[id] = hit.url
+    if (!force && hit && Date.now() - hit.at < SIGNED_FRESH_MS) out[id] = hit.url
     else need.push(id)
   }
   for (let i = 0; i < need.length; i += 50) {
@@ -137,6 +152,51 @@ export function useMediaUrl(
   return url
 }
 
+/**
+ * True when the cached signed URL for a message is missing or
+ * older than the freshness window, so a re-sign is worthwhile.
+ * The thread page checks this when a media bubble scrolls back
+ * into view.
+ */
+export function mediaUrlStale(messageId: string): boolean {
+  const hit = cache.get(messageId)
+  if (!hit) return true
+  return Date.now() - hit.at >= SIGNED_FRESH_MS
+}
+
+/**
+ * useMediaUrl plus a resign callback: when the media element
+ * reports a load error (an expired signature answers 400 or
+ * 403), the caller wires onError to resign, which force fetches
+ * a fresh signed URL and swaps the src. Attempts are capped per
+ * URL so a genuinely missing file cannot spin a request loop;
+ * a fresh URL resets the cap.
+ */
+export function useMediaUrlWithResign(
+  messageId: string,
+  mediaUrl?: string | null,
+  retryKey = 0
+): { url: string | null; resign: () => void } {
+  const url = useMediaUrl(messageId, mediaUrl, retryKey)
+  const [fresh, setFresh] = useState<string | null>(null)
+  const attemptsRef = useRef(0)
+  const shownRef = useRef<string | null>(null)
+  const shown = fresh ?? url
+  if (shown !== shownRef.current) {
+    shownRef.current = shown
+    attemptsRef.current = 0
+  }
+  const resign = () => {
+    if (!isPrivateMediaPath(mediaUrl)) return
+    if (attemptsRef.current >= 3) return
+    attemptsRef.current += 1
+    void fetchOne(messageId, true).then((u) => {
+      if (u) setFresh(u)
+    })
+  }
+  return { url: shown, resign }
+}
+
 export interface GalleryMsg {
   id: string
   media_url?: string | null
@@ -144,7 +204,7 @@ export interface GalleryMsg {
 }
 
 function GallerySlide({ msg }: { msg: GalleryMsg }) {
-  const url = useMediaUrl(msg.id, msg.media_url)
+  const { url, resign } = useMediaUrlWithResign(msg.id, msg.media_url)
   if (!url) {
     return (
       <div className="flex h-56 items-center justify-center text-sm text-white/60">
@@ -153,10 +213,10 @@ function GallerySlide({ msg }: { msg: GalleryMsg }) {
     )
   }
   if (msg.media_type === 'video') {
-    return <video src={url} controls autoPlay className="max-h-[76vh] w-full rounded-2xl object-contain" />
+    return <video src={url} controls autoPlay onError={resign} className="max-h-[76vh] w-full rounded-2xl object-contain" />
   }
   return (
-    <img src={url} alt="" className="max-h-[76vh] w-full rounded-2xl object-contain" draggable={false} />
+    <img src={url} alt="" onError={resign} className="max-h-[76vh] w-full rounded-2xl object-contain" draggable={false} />
   )
 }
 
@@ -315,7 +375,7 @@ export function MediaViewerOverlay({
   msg: { id: string; media_url?: string | null; media_type?: string | null }
   onClose: () => void
 }) {
-  const url = useMediaUrl(msg.id, msg.media_url)
+  const { url, resign } = useMediaUrlWithResign(msg.id, msg.media_url)
   return (
     <div
       className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/95"
@@ -335,9 +395,9 @@ export function MediaViewerOverlay({
             Loading media…
           </div>
         ) : msg.media_type === 'video' ? (
-          <video src={url} controls autoPlay className="max-h-[76vh] w-full rounded-2xl object-contain" />
+          <video src={url} controls autoPlay onError={resign} className="max-h-[76vh] w-full rounded-2xl object-contain" />
         ) : (
-          <img src={url} alt="" className="max-h-[76vh] w-full rounded-2xl object-contain" draggable={false} />
+          <img src={url} alt="" onError={resign} className="max-h-[76vh] w-full rounded-2xl object-contain" draggable={false} />
         )}
       </div>
       <p className="px-6 pb-5 text-center text-[11px] text-white/50">

@@ -34,9 +34,10 @@ import { showToast } from '@/lib/toast'
 import { MEETUP_COPY } from '@/lib/meetups/copy'
 import {
   isPrivateMediaPath,
+  mediaUrlStale,
   noteMediaUnlocked,
   resolveMediaUrls,
-  useMediaUrl,
+  useMediaUrlWithResign,
   MediaGalleryOverlay,
 } from '@/components/chat/MediaImage'
 
@@ -811,6 +812,62 @@ export default function ThreadPage() {
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [msgs])
+
+  // Re-signing (owner decision, 2026-12-06): chat media URLs are
+  // signed at 600 seconds, so a URL minted when the thread opened
+  // dies while a long thread stays open. Two refresh paths keep
+  // media alive without any polling: a media element that fails
+  // to load calls resignMedia, and a media bubble that scrolls
+  // back into view with a stale URL (older than the resolver's
+  // 8 minute freshness window) is re-signed on the spot.
+  const resignMedia = (id: string) => {
+    void resolveMediaUrls([id], true).then((urls) => {
+      const u = urls[id]
+      if (u) setSignedUrls((prev) => (prev[id] === u ? prev : { ...prev, [id]: u }))
+    })
+  }
+  const resignMediaRef = useRef(resignMedia)
+  resignMediaRef.current = resignMedia
+
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return
+    const seen = new Map<string, Element>()
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const id = (entry.target as HTMLElement).dataset.msgId
+          if (!id) continue
+          const m = msgsRef.current.find((x) => x.id === id)
+          if (m && isPrivateMediaPath(m.media_url) && mediaUrlStale(id)) {
+            resignMediaRef.current(id)
+          }
+        }
+      },
+      { rootMargin: '200px' },
+    )
+    const mo = new MutationObserver(() => {
+      document.querySelectorAll('[data-msg-id]').forEach((el) => {
+        const id = (el as HTMLElement).dataset.msgId
+        if (id && !seen.has(id)) {
+          seen.set(id, el)
+          io.observe(el)
+        }
+      })
+    })
+    mo.observe(document.body, { childList: true, subtree: true })
+    document.querySelectorAll('[data-msg-id]').forEach((el) => {
+      const id = (el as HTMLElement).dataset.msgId
+      if (id && !seen.has(id)) {
+        seen.set(id, el)
+        io.observe(el)
+      }
+    })
+    return () => {
+      io.disconnect()
+      mo.disconnect()
+    }
+  }, [])
 
   const jumpToMessage = (id: string | null | undefined) => {
     if (!id) return
@@ -2205,6 +2262,7 @@ export default function ThreadPage() {
                               mine={mine}
                               played={!!m.read_at}
                               waveform={m.waveform}
+                              onResign={() => resignMedia(m.id)}
                               onTranscodeRetry={async () => {
                                 // The stored file would not
                                 // play on this device: ask the
@@ -2261,6 +2319,7 @@ export default function ThreadPage() {
                                 hasViewed={mediaViews.some((v) => v.message_id === m.id && v.viewer_id === me)}
                                 onOpen={openMediaViewer}
                                 onViewed={recordMediaView}
+                                onResign={resignMedia}
                                 signedUrl={signedUrls[m.id]}
                               />
                             </div>
@@ -2594,9 +2653,9 @@ export default function ThreadPage() {
                       >
                         {signedUrls[m.id] ? (
                           m.media_type === 'video' ? (
-                            <video src={signedUrls[m.id]} className="h-full w-full object-cover" muted playsInline preload="metadata" />
+                            <video src={signedUrls[m.id]} onError={() => resignMedia(m.id)} className="h-full w-full object-cover" muted playsInline preload="metadata" />
                           ) : (
-                            <img src={signedUrls[m.id]} alt="" className="h-full w-full object-cover" draggable={false} />
+                            <img src={signedUrls[m.id]} alt="" onError={() => resignMedia(m.id)} className="h-full w-full object-cover" draggable={false} />
                           )
                         ) : (
                           <span className="flex h-full w-full items-center justify-center">
@@ -3025,6 +3084,7 @@ function PpvMedia({
   signedUrl,
   onOpen,
   onViewed,
+  onResign,
 }: {
   msg: Msg
   me: string | null
@@ -3032,6 +3092,7 @@ function PpvMedia({
   signedUrl?: string | null
   onOpen: (msg: Msg) => void
   onViewed: (msg: Msg) => void
+  onResign?: (id: string) => void
 }) {
   const [busy, setBusy] = useState(false)
   const [unlocked, setUnlocked] = useState(false)
@@ -3046,8 +3107,16 @@ function PpvMedia({
   // The thread may already hold a signed URL (batch resolve on
   // load, or the upload-time URL for my own sends); the hook
   // covers realtime arrivals and post-unlock retries.
-  const resolved = useMediaUrl(msg.id, isOpen ? msg.media_url : null, retry)
+  const { url: resolved, resign } = useMediaUrlWithResign(msg.id, isOpen ? msg.media_url : null, retry)
   const url = signedUrl ?? resolved
+
+  // A load error usually means the signed URL expired (600
+  // second TTL): re-sign locally and ask the thread to refresh
+  // its copy too, so the media swaps to a live URL in place.
+  const handleMediaError = () => {
+    resign()
+    onResign?.(msg.id)
+  }
 
   async function unlock() {
     if (busy) return
@@ -3165,6 +3234,7 @@ function PpvMedia({
         src={url}
         controls
         onPlay={() => onViewed(msg)}
+        onError={handleMediaError}
         className="max-h-72 w-full rounded-xl object-cover"
       />
     )
@@ -3174,6 +3244,7 @@ function PpvMedia({
       src={url}
       alt=""
       onClick={() => onOpen(msg)}
+      onError={handleMediaError}
       className="max-h-72 w-full cursor-pointer rounded-xl object-cover"
       draggable={false}
     />

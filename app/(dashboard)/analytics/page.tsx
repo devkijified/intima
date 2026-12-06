@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { ngnForCoins } from '@/lib/utils/helpers'
+import { coinsWithNgn } from '@/lib/utils/helpers'
 import { Calendar, Coins, Eye, Heart, Star, Users } from '@/lib/icons'
 
 interface PeriodStats {
@@ -239,12 +239,12 @@ export default function AnalyticsPage() {
         <MetricCard
           title="Gift earnings"
           icon={Coins}
-          current={`${current.giftCoins.toLocaleString()} coins`}
-          previous={`${previous.giftCoins.toLocaleString()} coins`}
+          current={coinsWithNgn(current.giftCoins)}
+          previous={coinsWithNgn(previous.giftCoins)}
         >
           <div className="mt-3 flex items-center justify-between gap-2">
             <DeltaChip current={current.giftCoins} previous={previous.giftCoins} />
-            <span className="text-xs text-neutral-400">About {ngnForCoins(current.giftCoins)}</span>
+            <span className="text-xs text-neutral-400">Gift earnings for each period, in coins with the naira twin</span>
           </div>
         </MetricCard>
 
@@ -278,14 +278,14 @@ export default function AnalyticsPage() {
         </MetricCard>
 
         <MetricCard
-          title="Saved by clients"
+          title="Saved by members"
           icon={Heart}
           current={`${current.favoritesNew.toLocaleString()} new`}
           previous={`${previous.favoritesNew.toLocaleString()} new`}
         >
           <div className="mt-3 flex items-center justify-between gap-2">
             <DeltaChip current={current.favoritesNew} previous={previous.favoritesNew} />
-            <span className="text-xs text-neutral-400">{favoritesTotal.toLocaleString()} clients have you saved in total</span>
+            <span className="text-xs text-neutral-400">{favoritesTotal.toLocaleString()} members have you saved in total</span>
           </div>
         </MetricCard>
 

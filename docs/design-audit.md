@@ -106,10 +106,15 @@ Still hand-formatted, with the reason recorded:
   naira price from `COIN_PACKAGES`. Coin packages are the
   standing exempt surface; the naira shown is the package
   price, not a computed twin.
-- `app/(dashboard)/analytics/page.tsx`: two chart comparison
-  labels ("X coins" for the current and previous period) carry
-  no twin. They are chart labels, not prices; recorded here as
-  the one known remaining gap for a future chart pass.
+- `app/(dashboard)/analytics/page.tsx`: the two chart
+  comparison labels ("X coins" for the current and previous
+  period) carried no twin when this audit was written. CLOSED
+  on 2026-12-06 by the owner's ruling that the law is every
+  coin figure, no exceptions: both labels now render through
+  `coinsWithNgn`, so each period shows its coins with the
+  exact naira twin, and the separate "About" naira line under
+  the card went away because the twin now sits on the figure
+  itself. No known coin figure without a twin remains.
 - `components/connections/RequestConnectionModal.tsx`: the
   "coins left" line on the legacy connection fee surface. The
   connection side is frozen by the meetups laws and the fee
@@ -216,3 +221,12 @@ the wording sweep is clean, and every coin price a member sees
 renders through CoinPrice or, where the surface is plain text,
 through the shared exact twin helper, with the bounded
 exceptions named above.
+
+## Follow-up, 2026-12-06
+
+Two leftovers on the analytics page were closed the day after
+this audit: the gift earnings comparison labels gained their
+naira twins (see the analytics bullet above), and two strings
+the sweep had missed, "Saved by clients" and "clients have
+you saved in total", now read "Saved by members" and "members
+have you saved in total".
