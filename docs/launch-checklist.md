@@ -60,7 +60,16 @@ a checklist item.
   balances, and a failure alert now fires after 2
   consecutive failures of any job (admin notification plus
   an error log row; email stays blocked by the Brevo item
-  below). Still open before this box can be ticked: one
+  below). One pattern did repeat on 2026-12-06: the six
+  routes were swept together at 04:41, 04:44 and 04:49 UTC,
+  each burst inside two minutes of a deployment going live,
+  and every call in a burst failed inside its work. The
+  same shape matches the 2026-12-05 window, which was a
+  heavy shipping day, and no burst arrived during the quiet
+  hours overnight. The caller is still unidentified (the
+  calls never reach Vercel's request logs), so this is
+  recorded as a pattern to watch, not a proven cause.
+  Still open before this box can be ticked: one
   full 24 hours with every job green, including a daily
   sweeps run on schedule rather than by hand.
 
