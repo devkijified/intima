@@ -493,4 +493,4 @@ async function handleGET(req: NextRequest) {
 
 // Cron health: every run is recorded in cron_runs (migration 112).
 export const GET = (req: NextRequest) =>
-  withCronRun('subscriptions', () => handleGET(req));
+  withCronRun('subscriptions', req, () => handleGET(req));

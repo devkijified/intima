@@ -33,4 +33,4 @@ async function handleGET(req: NextRequest) {
 
 // Cron health: every run is recorded in cron_runs (migration 112).
 export const GET = (req: NextRequest) =>
-  withCronRun('affinity', () => handleGET(req));
+  withCronRun('affinity', req, () => handleGET(req));

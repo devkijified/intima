@@ -162,6 +162,6 @@ async function handleGET(req: NextRequest) {
 
 // Cron health: every run is recorded in cron_runs (migration 112).
 export const GET = (req: NextRequest) =>
-  withCronRun('live-reminders', () => handleGET(req));
+  withCronRun('live-reminders', req, () => handleGET(req));
 export const POST = (req: NextRequest) =>
-  withCronRun('live-reminders', () => handlePOST(req));
+  withCronRun('live-reminders', req, () => handlePOST(req));

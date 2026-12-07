@@ -187,4 +187,4 @@ export async function GET(req: NextRequest) {
 
 // Cron health: every run is recorded in cron_runs (migration 112).
 export const POST = (req: NextRequest) =>
-  withCronRun('vetting', () => handlePOST(req));
+  withCronRun('vetting', req, () => handlePOST(req));

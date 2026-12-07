@@ -377,4 +377,4 @@ async function handlePOST(req: NextRequest) {
 
 // Cron health: every run is recorded in cron_runs (migration 112).
 export const POST = (req: NextRequest) =>
-  withCronRun('settle-legacy-holds', () => handlePOST(req));
+  withCronRun('settle-legacy-holds', req, () => handlePOST(req));

@@ -306,6 +306,6 @@ async function handleGET(req: NextRequest) {
 
 // Cron health: every run is recorded in cron_runs (migration 112).
 export const GET = (req: NextRequest) =>
-  withCronRun('meetup-watch', () => handleGET(req));
+  withCronRun('meetup-watch', req, () => handleGET(req));
 export const POST = (req: NextRequest) =>
-  withCronRun('meetup-watch', () => handlePOST(req));
+  withCronRun('meetup-watch', req, () => handlePOST(req));

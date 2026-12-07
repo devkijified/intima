@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import { notifyUsers } from '@/lib/push-server';
+import { withCronRun } from '@/lib/cron/runs';
 import { isPaymentFrozen } from '@/lib/payments/disputes';
 
 /**
@@ -209,9 +210,9 @@ async function handle(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  return handle(req);
+  return withCronRun('weekly-payouts', req, () => handle(req));
 }
 
 export async function GET(req: NextRequest) {
-  return handle(req);
+  return withCronRun('weekly-payouts', req, () => handle(req));
 }

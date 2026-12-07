@@ -71,7 +71,18 @@ a checklist item.
   recorded as a pattern to watch, not a proven cause.
   Still open before this box can be ticked: one
   full 24 hours with every job green, including a daily
-  sweeps run on schedule rather than by hand.
+  sweeps run on schedule rather than by hand. Check of
+  2026-12-07 09:05 WAT: zero failed runs in the last 24
+  hours across every job, verified by database read. But
+  the scheduled half is still pending: the 03:15 UTC
+  sweeps run for 7 December had not fired by 08:08 UTC,
+  and the GitHub runs page shows no run dated 7 December.
+  GitHub delays the scheduled run by about 8.5 hours (the
+  last two scheduled runs both started around 11:45 UTC),
+  so re-check after 12:00 UTC. And per the owner's order
+  of 7 December, this box also stays unticked until the
+  burst caller is identified, whatever the cron record
+  says.
 
 ## Payments
 

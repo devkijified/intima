@@ -42,4 +42,4 @@ async function handleGET(req: NextRequest) {
 
 // Cron health: every run is recorded in cron_runs (migration 112).
 export const GET = (req: NextRequest) =>
-  withCronRun('comics-poll', () => handleGET(req));
+  withCronRun('comics-poll', req, () => handleGET(req));
